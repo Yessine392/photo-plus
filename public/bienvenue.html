@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Bienvenue sur Photo +</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<main class="page">
+  <header class="brand"><a href="/offre.html"><img src="/icon.svg" width="34" height="34" alt="">Photo +</a></header>
+  <h1 id="h">Création de ton espace…</h1>
+  <div id="ok" hidden>
+    <p class="lead">Ton abonnement est actif. Voici ton <b>lien secret personnel</b> : c’est la clé de tes photos.</p>
+    <div class="linkbox"><input id="link" readonly><button class="btn" id="copy">Copier</button></div>
+    <div class="note"><b>Garde ce lien précieusement</b> (dans tes notes ou ton gestionnaire de mots de passe). Toute personne qui l’a peut voir tes photos, et il n’y a pas d’autre moyen de te connecter. Tu peux revenir sur cette page tant que tu as son adresse.</div>
+    <button class="btn primary cta" id="open">Ouvrir mes photos</button>
+    <p class="muted" id="mail"></p>
+  </div>
+  <p class="err" id="err"></p>
+</main>
+<script type="module">
+  const $ = (s) => document.querySelector(s);
+  const id = new URLSearchParams(location.search).get('session_id');
+  async function load(tries = 0) {
+    try {
+      const r = await fetch(`/api/welcome?session_id=${encodeURIComponent(id || '')}`);
+      const d = await r.json();
+      if (r.status === 402 && tries < 10) return setTimeout(() => load(tries + 1), 2000);
+      if (!r.ok) throw new Error(d.error || r.status);
+      $('#h').textContent = 'Bienvenue !';
+      $('#ok').hidden = false;
+      $('#link').value = d.link;
+      if (d.email) $('#mail').textContent = `Les factures sont envoyées à ${d.email}.`;
+      try { localStorage.setItem('photoplus.key', d.key); } catch { /* navigation privée */ }
+      $('#copy').onclick = async () => { try { await navigator.clipboard.writeText(d.link); $('#copy').textContent = 'Copié ✓'; } catch { $('#link').select(); } };
+      $('#open').onclick = () => { location.href = d.link; };
+    } catch (e) {
+      $('#h').textContent = 'Oups';
+      $('#err').textContent = `Impossible de créer ton espace : ${e.message}. Recharge la page dans un instant.`;
+    }
+  }
+  load();
+</script>
+</body>
+</html>

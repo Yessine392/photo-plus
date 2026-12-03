@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>Photo + · 100 Go pour tes photos</title>
+  <meta name="description" content="100 Go pour garder tes photos et vidéos en qualité originale, consultables partout. 1,99 € par mois.">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<main class="page">
+  <header class="brand"><a href="/"><img src="/icon.svg" width="34" height="34" alt="">Photo +</a></header>
+
+  <h1>Tes photos en qualité originale, partout.</h1>
+  <p class="lead">100 Go rien que pour toi : tes photos et vidéos de l’iPhone, d’Android et de Snapchat, gardées octet pour octet, et une app aussi agréable que Photos.</p>
+
+  <div class="plans" role="radiogroup" aria-label="Formule" id="plans">
+    <button class="plan" role="radio" aria-checked="true" data-plan="month">
+      <span>Mensuel</span>
+      <span class="price">1,99 €<small> / mois</small></span>
+      <span class="muted">100 Go · sans engagement</span>
+    </button>
+    <button class="plan" role="radio" aria-checked="false" data-plan="year" hidden>
+      <span class="tag">2 mois offerts</span>
+      <span>Annuel</span>
+      <span class="price">19,99 €<small> / an</small></span>
+      <span class="muted">100 Go · soit 1,67 € par mois</span>
+    </button>
+  </div>
+
+  <ul class="features">
+    <li>Originaux intacts : HEIC, ProRAW, RAW, vidéos 4K, aucune compression</li>
+    <li>Date de prise de vue, lieu et appareil conservés et utilisés pour tout classer</li>
+    <li>Visionneuse au doigt, Années / Mois / Jours, carte des lieux, recherche, albums, favoris, « Ce jour-là »</li>
+    <li>Envoi direct depuis l’iPhone (Raccourci), Android (Partager) et import des Souvenirs Snapchat</li>
+    <li>Accès par lien secret personnel, sans mot de passe, sur tous tes appareils</li>
+    <li>Résiliation en deux clics ; tes photos restent téléchargeables</li>
+  </ul>
+
+  <label class="consent"><input type="checkbox" id="accept">
+    <span>J’accepte les <a href="/cgv.html" target="_blank">conditions générales</a> et la <a href="/confidentialite.html" target="_blank">politique de confidentialité</a>, et je demande l’accès immédiat au service, ce qui met fin à mon droit de rétractation de 14 jours dès l’ouverture de mon espace.</span>
+  </label>
+  <button class="btn primary cta" id="go" disabled>S’abonner</button>
+  <p class="err" id="err"></p>
+  <div class="note" id="testNote" hidden>Mode test : aucun vrai paiement. Carte de test Stripe : 4242 4242 4242 4242, date future, n’importe quel code.</div>
+  <div class="note" id="soon" hidden>Les abonnements ouvrent très bientôt.</div>
+
+  <h2>Questions fréquentes</h2>
+  <div class="faq">
+    <details><summary>Comment j’accède à mes photos ?</summary><p>Après le paiement, tu reçois ton lien secret personnel. Ouvre-le sur chaque appareil (ou ajoute le site à l’écran d’accueil). Garde-le précieusement : c’est ta clé.</p></details>
+    <details><summary>Que se passe-t-il si je résilie ?</summary><p>Ton abonnement court jusqu’à la fin de la période payée. Ensuite ton espace passe en lecture seule pendant 30 jours pour que tu puisses tout télécharger, puis il est supprimé.</p></details>
+    <details><summary>Mes photos sont-elles compressées ?</summary><p>Jamais. Le fichier envoyé est stocké tel quel. Des vignettes et des aperçus sont créés à côté pour un affichage rapide.</p></details>
+    <details><summary>Où sont stockées mes photos ?</summary><p>Chez Cloudflare (stockage R2, région Europe de l’Ouest). Elles ne sont ni analysées, ni revendues, ni utilisées pour entraîner quoi que ce soit.</p></details>
+    <details><summary>Et si je dépasse 100 Go ?</summary><p>Les nouveaux envois sont refusés tant que tu n’as pas libéré de la place. Rien n’est supprimé.</p></details>
+  </div>
+
+  <footer class="legal"><a href="/mentions.html">Mentions légales</a><a href="/cgv.html">CGV</a><a href="/confidentialite.html">Confidentialité</a><a href="/">J’ai déjà un lien</a></footer>
+</main>
+<script type="module">
+  const $ = (s) => document.querySelector(s);
+  let plan = 'month';
+  const info = await fetch('/api/checkout').then((r) => r.json()).catch(() => ({ enabled: false, plans: [] }));
+  if (info.plans.includes('year')) $('[data-plan=year]').hidden = false;
+  if (info.test) $('#testNote').hidden = false;
+  if (!info.enabled) $('#soon').hidden = false;
+  if (new URLSearchParams(location.search).has('annule')) $('#err').textContent = 'Paiement annulé, rien n’a été débité.';
+  $('#plans').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-plan]');
+    if (!b) return;
+    plan = b.dataset.plan;
+    document.querySelectorAll('[data-plan]').forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+  });
+  const sync = () => ($('#go').disabled = !$('#accept').checked || !info.enabled);
+  $('#accept').addEventListener('change', sync);
+  sync();
+  $('#go').addEventListener('click', async () => {
+    $('#go').disabled = true;
+    $('#err').textContent = '';
+    try {
+      const r = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plan, accept: true }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || r.status);
+      location.href = d.url;
+    } catch (e) {
+      $('#err').textContent = `Impossible d’ouvrir le paiement : ${e.message}`;
+      sync();
+    }
+  });
+</script>
+</body>
+</html>

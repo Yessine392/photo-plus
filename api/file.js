@@ -2,10 +2,10 @@ import { handler, send, BASE_RE } from '../lib/http.js';
 import { listAll, makeSigner, getText, rfc3986 } from '../lib/r2.js';
 
 // Donne les liens (valables 6 h) vers l'original, son téléchargement, l'aperçu et les métadonnées.
-export default handler(async (req, res) => {
+export default handler(async (req, res, role, { px }) => {
   const b = new URL(req.url, 'http://x').searchParams.get('b') || '';
   if (!BASE_RE.test(b)) return send(res, 400, { error: 'Identifiant invalide' });
-  const [objs, metaTxt] = await Promise.all([listAll(`o/${b}/`), getText(`m/${b}.json`)]);
+  const [objs, metaTxt] = await Promise.all([listAll(`${px}o/${b}/`), getText(`${px}m/${b}.json`)]);
   if (!objs.length) return send(res, 404, { error: 'Introuvable' });
   const key = objs[0].key;
   const name = key.slice(key.lastIndexOf('/') + 1);
@@ -20,7 +20,7 @@ export default handler(async (req, res) => {
     dl: signer.presign('GET', key, {
       query: { 'response-content-disposition': `attachment; filename="${dlName.replace(/[^\x20-\x7e]|"/g, '_')}"; filename*=UTF-8''${rfc3986(dlName)}` },
     }),
-    p: signer.presign('GET', `p/${b}.jpg`),
+    p: signer.presign('GET', `${px}p/${b}.jpg`),
     meta,
   });
 });

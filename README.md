@@ -82,3 +82,15 @@ npm run dev            # http://localhost:3000/#k=<ADMIN_KEY>
 ```
 
 Pour le dev local, ajoute `http://localhost:3000` aux `AllowedOrigins` du CORS.
+
+## Abonnements (100 Go pour 1,99 €/mois)
+
+Le site peut accueillir des abonnés, chacun avec son espace séparé (`u/<uid>/…` dans le bucket), son lien secret et un quota de 100 Go. L'espace du propriétaire (ADMIN_KEY) ne change pas.
+
+- Page publique : `/offre.html` → paiement Stripe Checkout → `/bienvenue.html` affiche le lien secret de l'abonné.
+- Comptes : `acct/<sha256(clé)>.json` et `uid/<uid>.json`. La clé n'est jamais stockée : elle est dérivée de la session de paiement (HMAC avec `ACCOUNT_SECRET`).
+- Webhook `/api/stripe-webhook` (événements `checkout.session.completed`, `customer.subscription.created|updated|deleted`) : impayé ou résilié → espace en lecture seule.
+- « Mon abonnement » (menu ⋯) : espace utilisé, lien vers l'espace client Stripe (carte, factures, résiliation).
+- Pages légales à compléter : `mentions.html`, `cgv.html`, `confidentialite.html` (zones surlignées).
+
+Variables Vercel à ajouter : `STRIPE_SECRET_KEY`, `STRIPE_PRICE_MONTH` (et `STRIPE_PRICE_YEAR` pour l'annuel), `STRIPE_WEBHOOK_SECRET`, `ACCOUNT_SECRET` (longue chaîne aléatoire, à ne jamais changer). Sans elles, la page d'offre affiche « bientôt disponible ». Dans Stripe : activer l'espace client (Billing → Customer portal) avec la résiliation autorisée.

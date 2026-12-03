@@ -17,7 +17,7 @@ const store = {
 // État
 // ---------------------------------------------------------------------------------------
 const S = {
-  key: null, role: null, thumb: null,
+  key: null, role: null, thumb: null, account: null,
   items: [], byB: new Map(),
   meta: {},                         // index compact par base
   lib: { favorites: [], albums: [] }, libEtag: null, favs: new Set(),
@@ -37,6 +37,7 @@ export function fmtSize(n) {
   do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
   return `${n.toLocaleString('fr-FR', { maximumFractionDigits: n < 10 ? 1 : 0 })} ${u[i]}`;
 }
+const fmtGo = (n) => `${(n / 1e9).toLocaleString('fr-FR', { maximumFractionDigits: n < 1e10 ? 1 : 0 })} Go`;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
@@ -468,7 +469,8 @@ function renderLibrary() {
   const items = S.items;
   const total = items.reduce((s, it) => s + it.s, 0);
   const nVid = items.filter((it) => it.video).length;
-  setTitle('Photothèque', items.length ? `${plural(items.length - nVid, 'photo')}, ${plural(nVid, 'vidéo')} · ${fmtSize(total)}` : '');
+  const usage = S.account ? ` · ${fmtGo(S.account.used)} sur ${fmtGo(S.account.quota)}` : ` · ${fmtSize(total)}`;
+  setTitle('Photothèque', items.length ? `${plural(items.length - nVid, 'photo')}, ${plural(nVid, 'vidéo')}${usage}` : '');
   if (!items.length) {
     el.innerHTML = `<div class="empty"><h2>Aucune photo pour l’instant</h2><p>${isAdmin() ? 'Appuie sur + ou glisse tes fichiers ici.' : 'Les photos apparaîtront ici.'}</p></div>`;
     return;
@@ -1040,6 +1042,8 @@ viewer.onClosed = () => { if (history.state && history.state.viewer) history.bac
 async function load() {
   const data = await api('/api/list');
   S.role = data.role;
+  S.account = data.account || null;
+  showAccountBanner();
   S.thumb = data.thumb;
   S.items = data.items;
   indexItems();
@@ -1065,6 +1069,44 @@ function readKeyFromUrl() {
   }
   return k || store.get(KEY_STORE);
 }
+// ---------------------------------------------------------------------------------------
+// Abonnement (espaces des abonnés)
+// ---------------------------------------------------------------------------------------
+const STATUS_FR = { active: 'Actif', trialing: 'Période d’essai', past_due: 'Paiement en retard', unpaid: 'Impayé', canceled: 'Résilié', incomplete: 'Paiement incomplet', incomplete_expired: 'Paiement expiré', paused: 'En pause' };
+function showAccountBanner() {
+  let b = $('#acctBanner');
+  const a = S.account;
+  const msg = !a ? '' : a.locked
+    ? 'Ton abonnement n’est plus actif : ton espace est en lecture seule. Tu peux toujours télécharger tes originaux.'
+    : a.used >= a.quota ? `Ton espace de ${fmtGo(a.quota)} est plein : supprime des éléments pour pouvoir en ajouter.`
+      : a.used >= a.quota * 0.9 ? `Ton espace est presque plein (${fmtGo(a.used)} sur ${fmtGo(a.quota)}).` : '';
+  if (!msg) { if (b) b.remove(); return; }
+  if (!b) {
+    b = document.createElement('button');
+    b.id = 'acctBanner';
+    b.className = 'acct-banner';
+    b.onclick = showAccount;
+    document.body.appendChild(b);
+  }
+  b.textContent = msg;
+}
+async function showAccount() {
+  let a = S.account;
+  try { a = { ...a, ...(await api('/api/account')) }; S.account = a; } catch { /* infos déjà connues */ }
+  const pct = Math.min(100, (100 * a.used) / a.quota);
+  const plan = a.plan === 'year' ? 'Annuel · 19,99 €/an' : 'Mensuel · 1,99 €/mois';
+  const d = dialog(`<h2>Mon abonnement</h2>
+    <div class="usage"><div style="width:${pct.toFixed(1)}%;${pct > 90 ? 'background:var(--danger)' : ''}"></div></div>
+    <p><b>${fmtGo(a.used)}</b> utilisés sur ${fmtGo(a.quota)}</p>
+    <p class="muted">${esc(plan)}<br>Statut : ${esc(STATUS_FR[a.status] || a.status)}${a.cancelAt ? `<br>Se termine le ${esc(F.long.format(new Date(a.cancelAt)))}` : ''}${a.email ? `<br>Factures envoyées à ${esc(a.email)}` : ''}</p>
+    <p class="muted" style="font-size:14px">Changer de carte, voir les factures ou résilier se fait dans l’espace client sécurisé de Stripe.</p>
+    <div class="row"><button class="btn" value="no">Fermer</button><button class="btn primary" type="button" id="portalBtn">Gérer l’abonnement</button></div>`);
+  d.querySelector('#portalBtn').onclick = async () => {
+    try { const r = await api('/api/account', { method: 'POST', body: { action: 'portal' } }); location.href = r.url; } catch (e) { toast(`Impossible d’ouvrir l’espace client : ${e.message}`); }
+  };
+  showAccountBanner();
+}
+
 function showLock(msg = '') {
   $('#lock').hidden = false;
   $('#lockErr').textContent = msg;
@@ -1384,6 +1426,8 @@ $('#menuBtn').onclick = (e) => {
     ['map', 'Carte des lieux', ''],
     ['slideshow', 'Diaporama', '▶︎'],
     null,
+    S.account && ['account', 'Mon abonnement', S.account ? `${Math.round((100 * S.account.used) / S.account.quota)} %` : ''],
+    S.account && null,
     isAdmin() && ['snap', 'Importer mes Souvenirs Snapchat', ''],
     isAdmin() && ['iphone', 'Envoyer depuis l’iPhone (Raccourci)', ''],
     ['install', 'Installer l’app sur ce téléphone', ''],
@@ -1408,6 +1452,7 @@ $('#menu').addEventListener('click', async (e) => {
   }
   if (act === 'snap') { const { openSnapImport } = await import('./snap.js'); openSnapImport({ dialog, enqueue, toast }); }
   if (act === 'iphone') showIphoneHelp();
+  if (act === 'account') showAccount();
   if (act === 'install') {
     if (installPrompt) { installPrompt.prompt(); installPrompt = null; } else {
       dialog(`<h2>Installer Photo +</h2>

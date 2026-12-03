@@ -3,7 +3,6 @@ import { listAll, getWithEtag, putText, makeSigner } from '../lib/r2.js';
 
 // Index compact des métadonnées (lieu, dimensions, appareil…) de toutes les photos.
 // Reconstruit de façon incrémentale : seuls les m/<base>.json nouveaux ou modifiés sont relus.
-const CACHE = 'state/meta-index.json';
 const VERSION = 2;
 
 function compact(m) {
@@ -27,8 +26,9 @@ async function pool(items, n, fn) {
   }));
 }
 
-export default handler(async (req, res) => {
-  const [metas, cached] = await Promise.all([listAll('m/'), getWithEtag(CACHE).catch(() => null)]);
+export default handler(async (req, res, role, { px }) => {
+  const CACHE = `${px}state/meta-index.json`;
+  const [metas, cached] = await Promise.all([listAll(`${px}m/`), getWithEtag(CACHE).catch(() => null)]);
   let cache = { v: VERSION, e: {} };
   try {
     const c = cached && JSON.parse(cached.text);
@@ -37,7 +37,7 @@ export default handler(async (req, res) => {
 
   const live = new Map();
   for (const o of metas) {
-    const b = o.key.slice(2, -5);
+    const b = o.key.slice(px.length + 2, -5);
     if (BASE_RE.test(b)) live.set(b, o.lastModified + ':' + o.size);
   }
   const todo = [...live].filter(([b, stamp]) => !cache.e[b] || cache.e[b].s !== stamp);
@@ -49,7 +49,7 @@ export default handler(async (req, res) => {
   await pool(todo, 24, async ([b, stamp]) => {
     if (Date.now() > deadline) return; // le reste sera fait au prochain appel
     try {
-      const r = await fetch(signer.presign('GET', `m/${b}.json`));
+      const r = await fetch(signer.presign('GET', `${px}m/${b}.json`));
       if (!r.ok) return;
       cache.e[b] = { s: stamp, d: compact(await r.json()) };
     } catch { /* ignoré, réessayé plus tard */ }

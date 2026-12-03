@@ -1,18 +1,20 @@
 import { handler, send, readJson, safeName, BASE_RE, stamp, stableId } from '../lib/http.js';
 import { makeSigner, head } from '../lib/r2.js';
+import { QUOTA, usedBytes } from '../lib/accounts.js';
 
 /**
  * Point d'entrée simplifié pour le Raccourci iOS.
  * Corps : { name: "IMG_1234.HEIC", date: "2024-03-16 18:22:07" }
  * Réponse : { url, exists } → le Raccourci envoie ensuite le fichier tel quel avec PUT sur `url`.
  */
-export default handler(async (req, res) => {
+export default handler(async (req, res, role, { px, acct }) => {
   const body = await readJson(req);
+  if (acct && (await usedBytes(px)) >= (acct.quota || QUOTA)) return send(res, 413, { error: 'Espace plein' });
   const name = safeName(body.name);
   const st = stamp(body.date);
   const b = `${st}_${stableId(name, st)}`;
   if (!BASE_RE.test(b)) return send(res, 400, { error: 'Date invalide' });
-  const key = `o/${b}/${name}`;
+  const key = `${px}o/${b}/${name}`;
   const exists = !!(await head(key));
   send(res, 200, { exists, url: makeSigner({ expires: 12 * 3600 }).presign('PUT', key), b });
 }, { need: 'admin', methods: ['POST'] });

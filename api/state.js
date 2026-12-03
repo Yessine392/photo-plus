@@ -6,9 +6,9 @@ import { getWithEtag, putText } from '../lib/r2.js';
 const NAMES = { library: 'state/library.json', places: 'state/places.json' };
 const MAX = 2 * 1024 * 1024;
 
-export default handler(async (req, res, role) => {
+export default handler(async (req, res, role, { px }) => {
   const name = new URL(req.url, 'http://x').searchParams.get('name');
-  const key = NAMES[name];
+  const key = NAMES[name] && px + NAMES[name];
   if (!key) return send(res, 400, { error: 'État inconnu' });
   if (req.method === 'GET') {
     const r = await getWithEtag(key);
