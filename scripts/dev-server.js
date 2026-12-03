@@ -41,7 +41,7 @@ http.createServer(async (req, res) => {
     }
     if (url.pathname.startsWith('/api/')) {
       const name = url.pathname.slice(5).replace(/[^a-z-]/g, '');
-      const file = path.join(root, 'api', `${name}.js`);
+      const file = path.join(root, 'routes', `${name}.js`);
       if (!fs.existsSync(file)) { res.statusCode = 404; return res.end('Not found'); }
       const mod = await import(pathToFileURL(file).href);
       return mod.default(req, res);

@@ -98,3 +98,7 @@ Le site peut accueillir des abonnés, chacun avec son espace séparé (`u/<uid>/
 - Pages légales à compléter : `mentions.html`, `cgv.html`, `confidentialite.html` (zones surlignées).
 
 Variables Vercel à ajouter : `STRIPE_SECRET_KEY`, `STRIPE_PRICE_MONTH` (et `STRIPE_PRICE_YEAR` pour l'annuel), `STRIPE_WEBHOOK_SECRET`, `ACCOUNT_SECRET` (longue chaîne aléatoire, à ne jamais changer). Sans elles, la page d'offre affiche « bientôt disponible ». Dans Stripe : activer l'espace client (Billing → Customer portal) avec la résiliation autorisée.
+
+## Structure du code
+
+Le plan gratuit de Vercel limite le nombre de fonctions : toute l'API passe par une seule fonction `api/[name].js`, qui charge `routes/<nom>.js` (`/api/list` → `routes/list.js`, etc.).

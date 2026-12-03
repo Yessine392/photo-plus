@@ -1,0 +1,29 @@
+// Une seule fonction Vercel pour toute l'API (le plan gratuit en autorise 12) : /api/<nom> → routes/<nom>.js
+const ROUTES = {
+  'account': () => import('../routes/account.js'),
+  'checkout': () => import('../routes/checkout.js'),
+  'delete': () => import('../routes/delete.js'),
+  'file': () => import('../routes/file.js'),
+  'list': () => import('../routes/list.js'),
+  'meta': () => import('../routes/meta.js'),
+  'move': () => import('../routes/move.js'),
+  'share': () => import('../routes/share.js'),
+  'shortcut': () => import('../routes/shortcut.js'),
+  'state': () => import('../routes/state.js'),
+  'stripe-webhook': () => import('../routes/stripe-webhook.js'),
+  't': () => import('../routes/t.js'),
+  'upload': () => import('../routes/upload.js'),
+  'welcome': () => import('../routes/welcome.js'),
+};
+
+export default async function api(req, res) {
+  const name = (req.query && req.query.name) || new URL(req.url, 'http://x').pathname.split('/').filter(Boolean).pop();
+  const load = Object.hasOwn(ROUTES, name) && ROUTES[name];
+  if (!load) {
+    res.statusCode = 404;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    return res.end(JSON.stringify({ error: 'Introuvable' }));
+  }
+  const mod = await load();
+  return mod.default(req, res);
+}
