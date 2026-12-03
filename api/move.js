@@ -1,5 +1,5 @@
 import { handler, send, readJson, BASE_RE, stamp } from '../lib/http.js';
-import { listAll, copy, del, head } from '../lib/r2.js';
+import { listAll, copy, del, head, getWithEtag, putText } from '../lib/r2.js';
 
 // Corrige la date d'un élément (ex. envoyé sans date, retrouvée ensuite dans l'EXIF).
 export default handler(async (req, res) => {
@@ -14,5 +14,10 @@ export default handler(async (req, res) => {
   }
   for (const [from, to] of keys) await copy(from, to);
   for (const [from] of keys) await del(from);
+  // Met à jour les favoris / albums qui pointaient vers l'ancien identifiant.
+  try {
+    const lib = await getWithEtag('state/library.json');
+    if (lib && lib.text.includes(b)) await putText('state/library.json', lib.text.split(b).join(nb), { ifMatch: lib.etag });
+  } catch (e) { console.warn('bibliothèque', e.message); }
   send(res, 200, { b: nb });
 }, { need: 'admin', methods: ['POST'] });

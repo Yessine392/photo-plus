@@ -1,35 +1,74 @@
 import { analyze, derivatives, videoFrame, isVideoName, ext, localIso } from './media.js';
+import { createViewer } from './viewer.js';
 
-const $ = (s) => document.querySelector(s);
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const KEY_STORE = 'photoplus.key';
 const FAILED_STORE = 'photoplus.thumbFailed';
+const COLS_STORE = 'photoplus.cols';
 
-const state = { key: null, role: null, items: [], thumb: null, viewIndex: -1 };
-
-// --- Utilitaires -------------------------------------------------------------------------
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* navigation privée */ } },
   del(k) { try { localStorage.removeItem(k); } catch { /* ignoré */ } },
 };
 
-function fmtSize(n) {
+// ---------------------------------------------------------------------------------------
+// État
+// ---------------------------------------------------------------------------------------
+const S = {
+  key: null, role: null, thumb: null,
+  items: [], byB: new Map(),
+  meta: {},                         // index compact par base
+  lib: { favorites: [], albums: [] }, libEtag: null, favs: new Set(),
+  places: {}, placesEtag: null,
+  tab: 'library', seg: 'all', stack: [],
+  selecting: false, sel: new Set(), selScope: null,
+};
+const isAdmin = () => S.role === 'admin';
+
+// ---------------------------------------------------------------------------------------
+// Utilitaires
+// ---------------------------------------------------------------------------------------
+export function fmtSize(n) {
   if (n < 1024) return `${n} o`;
   const u = ['Ko', 'Mo', 'Go', 'To'];
   let i = -1;
   do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
   return `${n.toLocaleString('fr-FR', { maximumFractionDigits: n < 10 ? 1 : 0 })} ${u[i]}`;
 }
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+const plural = (n, one, many = one + 's') => `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
 
-/** base « 20240316-182207_xxx » → Date (heure locale de prise de vue) ou null. */
 function baseDate(b) {
   const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})_/.exec(b);
   if (!m || m[1] === '0000') return null;
   return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
 }
+const F = {
+  day: new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' }),
+  dayNoYear: new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }),
+  month: new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' }),
+  monthShort: new Intl.DateTimeFormat('fr-FR', { month: 'short', year: 'numeric' }),
+  long: new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+  time: new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' }),
+  dm: new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long' }),
+};
+function dayLabel(d) {
+  const today = new Date();
+  const t0 = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const diff = Math.round((t0 - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+  if (diff === 0) return 'Aujourd’hui';
+  if (diff === 1) return 'Hier';
+  if (diff > 1 && diff < 7) return cap(F.dayNoYear.format(d).split(' ')[0]);
+  return cap(d.getFullYear() === today.getFullYear() ? F.dayNoYear.format(d) : F.day.format(d));
+}
+const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 
 let toastTimer;
-function toast(msg, ms = 3500) {
+export function toast(msg, ms = 3200) {
   const t = $('#toast');
   t.textContent = msg;
   t.hidden = false;
@@ -37,10 +76,10 @@ function toast(msg, ms = 3500) {
   toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
 
-async function api(path, { method = 'GET', body } = {}) {
+export async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch(path, {
     method,
-    headers: { Authorization: `Bearer ${state.key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { Authorization: `Bearer ${S.key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -52,30 +91,971 @@ async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
-/** Envoi direct vers R2 avec progression. */
-function put(url, blob, contentType, onProgress) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', url);
-    if (contentType) xhr.setRequestHeader('Content-Type', contentType);
-    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(e.loaded / e.total);
-    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Stockage : HTTP ${xhr.status}`)));
-    xhr.onerror = () => reject(new Error('Réseau interrompu (ou CORS du bucket non configuré)'));
-    xhr.send(blob);
+export function dialog(html, onClose) {
+  const d = $('#dlg');
+  $('#dlgBody').innerHTML = html;
+  // un événement « close » d'un dialogue précédent peut arriver après la réouverture : on l'ignore
+  d.onclose = () => { if (!d.open && onClose) onClose(d.returnValue); };
+  d.returnValue = '';
+  d.showModal();
+  return d;
+}
+function ask(title, text, okLabel = 'Supprimer', danger = true) {
+  return new Promise((resolve) => {
+    dialog(`<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="row">
+      <button class="btn" value="no">Annuler</button>
+      <button class="btn ${danger ? 'danger' : 'primary'}" value="yes">${esc(okLabel)}</button></div>`, (v) => resolve(v === 'yes'));
+  });
+}
+function prompt2(title, value = '', okLabel = 'OK') {
+  return new Promise((resolve) => {
+    const d = dialog(`<h2>${esc(title)}</h2><input type="text" id="p2" value="${esc(value)}" maxlength="80" autocomplete="off">
+      <div class="row"><button class="btn" value="no">Annuler</button><button class="btn primary" value="yes">${esc(okLabel)}</button></div>`,
+    (v) => resolve(v === 'yes' ? d.querySelector('#p2').value.trim() : null));
+    const inp = d.querySelector('#p2');
+    inp.focus();
+    inp.select();
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); d.close('yes'); } });
   });
 }
 
-function mimeFor(name, blob) {
-  if (blob.type) return blob.type;
-  const e = ext(name);
-  return ({
-    heic: 'image/heic', heif: 'image/heif', hif: 'image/heif', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
-    webp: 'image/webp', gif: 'image/gif', dng: 'image/x-adobe-dng', mov: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/mp4',
-    '3gp': 'video/3gpp', webm: 'video/webm',
-  })[e] || 'application/octet-stream';
+// ---------------------------------------------------------------------------------------
+// Données dérivées
+// ---------------------------------------------------------------------------------------
+export function thumbUrl(it) {
+  return it && it.t && S.thumb ? S.thumb.pre + it.b + S.thumb.suf + it.t : null;
+}
+const cellOf = (g) => `${(Math.round(g[0] * 20) / 20).toFixed(2)},${(Math.round(g[1] * 20) / 20).toFixed(2)}`;
+export function placeOf(it) {
+  const g = it.m && it.m.g;
+  if (!g) return null;
+  return S.places[cellOf(g)] || null;
+}
+const placeName = (p) => (p ? p.c || p.r || p.p : '');
+
+function enrich(it) {
+  it.d = baseDate(it.b);
+  it.video = isVideoName(it.n);
+  it.ext = ext(it.n);
+  it.m = S.meta[it.b] || null;
+  it.raw = ['dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'rw2'].includes(it.ext);
+  const on = (it.m && it.m.on) || it.n;
+  it.shot = /screenshot|capture d.?écran|^img_\d+\.png$|screen ?shot|screen_recording|enregistrement de l.?écran/i.test(on)
+    || (it.ext === 'png' && !(it.m && it.m.cam));
+  it.snap = (it.m && /snapchat/i.test(it.m.src || '')) || /-main\.(jpe?g|mp4|png)$/i.test(it.n);
+  it.selfie = !!(it.m && it.m.selfie);
+  it.pano = !!(it.m && it.m.w && it.m.w / it.m.h > 2.4);
 }
 
-// --- Accès par lien secret ---------------------------------------------------------------
+function indexItems() {
+  S.byB = new Map(S.items.map((it) => [it.b, it]));
+  S.items.forEach(enrich);
+}
+
+// ---------------------------------------------------------------------------------------
+// Favoris & albums (fichier partagé state/library.json)
+// ---------------------------------------------------------------------------------------
+function setLib(data, etag) {
+  S.lib = { favorites: [], albums: [], ...(data || {}) };
+  S.libEtag = etag;
+  S.favs = new Set(S.lib.favorites);
+}
+async function loadLib() {
+  const r = await api('/api/state?name=library');
+  setLib(r.data, r.etag);
+}
+async function mutateLib(fn) {
+  for (let i = 0; i < 4; i++) {
+    const draft = JSON.parse(JSON.stringify(S.lib));
+    fn(draft);
+    try {
+      const r = await api('/api/state?name=library', { method: 'PUT', body: { data: draft, etag: S.libEtag } });
+      setLib(draft, r.etag);
+      return;
+    } catch (e) {
+      if (e.status !== 409) throw e;
+      await loadLib();
+    }
+  }
+  throw new Error('Impossible d’enregistrer (conflit répété)');
+}
+export const isFav = (b) => S.favs.has(b);
+export async function setFav(bs, on) {
+  await mutateLib((l) => {
+    const s = new Set(l.favorites);
+    bs.forEach((b) => (on ? s.add(b) : s.delete(b)));
+    l.favorites = [...s];
+  });
+  refreshAll();
+}
+function albumItems(a) {
+  return a.items.map((b) => S.byB.get(b)).filter(Boolean).sort(byDateDesc);
+}
+async function addToAlbum(bs) {
+  const albums = S.lib.albums;
+  const choice = await new Promise((resolve) => {
+    const d = dialog(`<h2>Ajouter à un album</h2>
+      <div class="picklist">
+        <button type="button" data-a="__new"><span class="ph" style="display:grid;place-items:center;font-size:26px;color:var(--accent)">+</span><b>Nouvel album…</b></button>
+        ${albums.map((a) => {
+          const cover = thumbUrl(albumItems(a)[0]);
+          return `<button type="button" data-a="${esc(a.id)}">${cover ? `<img src="${cover}" alt="">` : '<span class="ph"></span>'}<span><b>${esc(a.name)}</b><br><small class="muted">${plural(a.items.length, 'élément')}</small></span></button>`;
+        }).join('')}
+      </div>
+      <div class="row"><button class="btn" value="no">Annuler</button></div>`, () => resolve(null));
+    d.querySelectorAll('[data-a]').forEach((btn) => btn.addEventListener('click', () => { resolve(btn.dataset.a); d.close(); }));
+  });
+  if (!choice) return;
+  let id = choice;
+  let name;
+  if (choice === '__new') {
+    name = await prompt2('Nouvel album', '', 'Créer');
+    if (!name) return;
+    id = 'a' + Date.now().toString(36);
+  }
+  await mutateLib((l) => {
+    let a = l.albums.find((x) => x.id === id);
+    if (!a) { a = { id, name, items: [], created: new Date().toISOString() }; l.albums.unshift(a); }
+    const s = new Set(a.items);
+    bs.forEach((b) => s.add(b));
+    a.items = [...s];
+  });
+  const a = S.lib.albums.find((x) => x.id === id);
+  toast(`Ajouté à « ${a ? a.name : 'album'} »`);
+  refreshAll();
+}
+
+// ---------------------------------------------------------------------------------------
+// Lieux (géocodage inverse, mis en cache dans state/places.json)
+// ---------------------------------------------------------------------------------------
+async function loadPlaces() {
+  const r = await api('/api/state?name=places');
+  S.places = (r.data && r.data.cells) || {};
+  S.placesEtag = r.etag;
+}
+let geocoding = false;
+async function geocodeMissing() {
+  if (!isAdmin() || geocoding) return;
+  const cells = new Map();
+  for (const it of S.items) if (it.m && it.m.g) {
+    const c = cellOf(it.m.g);
+    if (!S.places[c] && !cells.has(c)) cells.set(c, it.m.g);
+  }
+  if (!cells.size) return;
+  geocoding = true;
+  let found = 0;
+  try {
+    for (const [c, g] of cells) {
+      try {
+        const r = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${g[0]}&longitude=${g[1]}&localityLanguage=fr`, { referrerPolicy: 'no-referrer' });
+        if (!r.ok) break;
+        const j = await r.json();
+        S.places[c] = { c: j.city || j.locality || '', r: j.principalSubdivision || '', p: j.countryName || '', cc: j.countryCode || '' };
+        found++;
+      } catch { break; }
+      await new Promise((res) => setTimeout(res, 250));
+      if (found % 20 === 0) await savePlaces();
+    }
+    if (found) await savePlaces();
+  } finally {
+    geocoding = false;
+  }
+  if (found) refreshAll();
+}
+async function savePlaces() {
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await api('/api/state?name=places', { method: 'PUT', body: { data: { cells: S.places }, etag: S.placesEtag } });
+      S.placesEtag = r.etag;
+      return;
+    } catch (e) {
+      if (e.status !== 409) return;
+      const mine = S.places;
+      await loadPlaces();
+      S.places = { ...S.places, ...mine };
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Rendu : tuiles et grilles
+// ---------------------------------------------------------------------------------------
+const byDateDesc = (a, b) => (a.b < b.b ? 1 : -1);
+const HEART = '<svg class="fav" viewBox="0 0 24 24"><path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z" fill="currentColor"/></svg>';
+
+function tileHtml(it) {
+  const url = thumbUrl(it);
+  let extra = '';
+  if (it.video) extra += `<span class="dur">${it.m && it.m.dur ? fmtDur(it.m.dur) : '▶'}</span>`;
+  if (it.raw) extra += '<span class="tag">RAW</span>';
+  if (S.favs.has(it.b)) extra += HEART;
+  return `<button class="tile${S.sel.has(it.b) ? ' sel' : ''}" data-b="${it.b}" aria-label="${it.video ? 'Vidéo' : 'Photo'} ${it.d ? esc(F.long.format(it.d)) : esc(it.n)}">${
+    url ? `<img loading="lazy" decoding="async" alt="" src="${url}" onload="this.classList.add('ok')">` : `<span class="ph">${esc(it.ext || 'fichier')}</span>`
+  }${extra}<span class="chk"></span></button>`;
+}
+
+/** Grille groupée par jour (vue « Tout », albums, résultats). */
+function renderDays(container, list, { groupBy = 'day', selectAll = true } = {}) {
+  container.innerHTML = '';
+  if (!list.length) return;
+  const groups = [];
+  let cur = null;
+  for (const it of list) {
+    const k = it.d ? (groupBy === 'month' ? `${it.d.getFullYear()}-${it.d.getMonth()}` : `${it.d.getFullYear()}-${it.d.getMonth()}-${it.d.getDate()}`) : 'x';
+    if (!cur || cur.k !== k) { cur = { k, d: it.d, items: [] }; groups.push(cur); }
+    cur.items.push(it);
+  }
+  const frag = document.createDocumentFragment();
+  for (const g of groups) {
+    const sec = document.createElement('section');
+    sec.className = 'day';
+    sec.dataset.label = g.d ? cap(F.monthShort.format(g.d)) : '—';
+    const places = [...new Set(g.items.map((it) => placeName(placeOf(it))).filter(Boolean))].slice(0, 3).join(' · ');
+    const label = g.d ? (groupBy === 'month' ? cap(F.month.format(g.d)) : dayLabel(g.d)) : 'Date inconnue';
+    sec.innerHTML = `<div class="day-h"><span class="d">${esc(label)}</span><span class="p">${esc(places)}</span>${
+      selectAll ? '<button class="selall" hidden>Tout sélectionner</button>' : ''}</div><div class="grid">${g.items.map(tileHtml).join('')}</div>`;
+    sec._items = g.items;
+    frag.appendChild(sec);
+  }
+  container.appendChild(frag);
+  container._list = list;
+}
+
+function mosaicHtml(list, n = 3) {
+  const pics = list.filter((it) => thumbUrl(it) && !it.shot).slice(0, n);
+  const use = pics.length ? pics : list.filter((it) => thumbUrl(it)).slice(0, n);
+  if (!use.length) return '<div class="mosaic one"></div>';
+  return `<div class="mosaic${use.length < 3 ? ' one' : ''}">${(use.length < 3 ? use.slice(0, 1) : use).map((it) => `<img loading="lazy" alt="" src="${thumbUrl(it)}">`).join('')}</div>`;
+}
+function cardHtml({ id, title, sub, list, wide = false, count = true }) {
+  return `<button class="card${wide ? ' wide' : ''}" data-card="${esc(id)}">${mosaicHtml(list)}<div class="shade"></div>${
+    count ? `<span class="cnt">${list.length.toLocaleString('fr-FR')}</span>` : ''}<div class="cap"><b>${esc(title)}</b><span>${esc(sub || '')}</span></div></button>`;
+}
+function topPlaces(list, n = 2) {
+  const c = new Map();
+  for (const it of list) { const p = placeName(placeOf(it)); if (p) c.set(p, (c.get(p) || 0) + 1); }
+  return [...c].sort((a, b) => b[1] - a[1]).slice(0, n).map((x) => x[0]);
+}
+
+// ---------------------------------------------------------------------------------------
+// Navigation
+// ---------------------------------------------------------------------------------------
+const VIEWS = ['library', 'foryou', 'albums', 'search', 'sub'];
+function showView(name) {
+  VIEWS.forEach((v) => ($(`#view-${v}`).hidden = v !== name));
+}
+function setTitle(title, sub = '') {
+  $('#title').textContent = title;
+  $('#subtitle').textContent = sub;
+}
+function updateChrome() {
+  const sub = S.stack.length > 0;
+  const top = sub ? S.stack[S.stack.length - 1] : null;
+  $('#backBtn').hidden = !sub;
+  $('#backLabel').textContent = top ? top.back || 'Retour' : '';
+  $('#seg').hidden = sub || S.tab !== 'library' || S.selecting;
+  const gridView = (S.tab === 'library' && S.seg === 'all' && !sub) || (sub && top.grid);
+  $('#selectBtn').hidden = !gridView && !S.selecting;
+  $('#scrubber').hidden = !(S.tab === 'library' && S.seg === 'all' && !sub) || S.items.length < 60;
+  $('#tabbar').hidden = S.selecting;
+  $('#selbar').hidden = !S.selecting;
+  $$('#tabbar [data-tab]').forEach((b) => (b.getAttribute('data-tab') === S.tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+  $$('#seg [data-seg]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.seg === S.seg)));
+}
+
+const scrollPos = {};
+function goTab(tab) {
+  if (S.selecting) endSelect();
+  if (S.stack.length) { S.stack = []; }
+  if (S.tab === tab && !$(`#view-${tab}`).hidden) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  scrollPos[S.tab] = window.scrollY;
+  S.tab = tab;
+  renderTab();
+  window.scrollTo(0, scrollPos[tab] || 0);
+}
+function renderTab() {
+  showView(S.tab);
+  if (S.tab === 'library') renderLibrary();
+  if (S.tab === 'foryou') renderForYou();
+  if (S.tab === 'albums') renderAlbums();
+  if (S.tab === 'search') renderSearch();
+  updateChrome();
+}
+/** Ouvre une sous-vue (album, souvenir, carte…). */
+function pushSub(sub) {
+  if (S.selecting) endSelect();
+  scrollPos['stack' + S.stack.length] = window.scrollY;
+  S.stack.push(sub);
+  history.pushState({ depth: S.stack.length }, '');
+  renderSub();
+  window.scrollTo(0, 0);
+}
+function renderSub() {
+  const sub = S.stack[S.stack.length - 1];
+  if (!sub) { renderTab(); return; }
+  showView('sub');
+  const el = $('#view-sub');
+  el.innerHTML = '';
+  if (sub.map) {
+    setTitle(sub.title, '');
+    import('./map.js').then(({ openMap }) => openMap(el, { items: sub.items(), thumbUrl, openViewer, center: sub.center }));
+  } else {
+    const list = sub.items();
+    setTitle(sub.title, sub.sub ? sub.sub(list) : plural(list.length, 'élément'));
+    const head = document.createElement('div');
+    head.className = 'chips';
+    head.style.padding = '12px 16px 0';
+    const imgs = list.filter((it) => !it.video && thumbUrl(it));
+    if (imgs.length > 1) head.insertAdjacentHTML('beforeend', '<button class="chip" data-act="slideshow">▶︎ Diaporama</button>');
+    if (sub.album && isAdmin()) head.insertAdjacentHTML('beforeend', '<button class="chip" data-act="rename">Renommer</button><button class="chip" data-act="delalbum" style="color:var(--danger)">Supprimer l’album</button>');
+    el.appendChild(head);
+    head.addEventListener('click', async (e) => {
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (act === 'slideshow') openViewer(imgs, 0, { slideshow: true });
+      if (act === 'rename') {
+        const name = await prompt2('Renommer l’album', sub.album.name, 'Renommer');
+        if (name) { await mutateLib((l) => { const a = l.albums.find((x) => x.id === sub.album.id); if (a) a.name = name; }); sub.title = name; sub.album.name = name; renderSub(); }
+      }
+      if (act === 'delalbum' && await ask('Supprimer l’album ?', 'Les photos restent dans ta photothèque.')) {
+        await mutateLib((l) => { l.albums = l.albums.filter((x) => x.id !== sub.album.id); });
+        history.back();
+      }
+    });
+    const body = document.createElement('div');
+    el.appendChild(body);
+    if (!list.length) body.innerHTML = `<div class="empty"><h2>${esc(sub.emptyTitle || 'Aucun élément')}</h2><p>${esc(sub.emptyText || '')}</p></div>`;
+    else renderDays(body, list, { groupBy: sub.groupBy || 'day' });
+  }
+  updateChrome();
+}
+function popSub() {
+  S.stack.pop();
+  if (S.selecting) endSelect();
+  if (S.stack.length) renderSub(); else renderTab();
+  window.scrollTo(0, scrollPos['stack' + S.stack.length] || 0);
+}
+window.addEventListener('popstate', () => {
+  if (viewer.isOpen()) { viewer.close(true); return; }
+  if (S.stack.length) popSub();
+});
+$('#backBtn').onclick = () => history.back();
+$('#tabbar').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-tab]');
+  if (t) goTab(t.dataset.tab);
+});
+$('#seg').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-seg]');
+  if (!b || b.dataset.seg === S.seg) return;
+  S.seg = b.dataset.seg;
+  renderLibrary();
+  updateChrome();
+  window.scrollTo(0, S.seg === 'all' ? document.documentElement.scrollHeight : 0);
+});
+
+/** Rafraîchit la vue courante après un changement de données. */
+function refreshAll() {
+  libraryDirty = true;
+  if (viewer.isOpen()) viewer.refresh();
+  if (S.stack.length) renderSub(); else renderTab();
+}
+
+// ---------------------------------------------------------------------------------------
+// Photothèque : Années / Mois / Tout
+// ---------------------------------------------------------------------------------------
+let libraryDirty = true;
+function renderLibrary() {
+  const el = $('#view-library');
+  const items = S.items;
+  const total = items.reduce((s, it) => s + it.s, 0);
+  const nVid = items.filter((it) => it.video).length;
+  setTitle('Photothèque', items.length ? `${plural(items.length - nVid, 'photo')}, ${plural(nVid, 'vidéo')} · ${fmtSize(total)}` : '');
+  if (!items.length) {
+    el.innerHTML = `<div class="empty"><h2>Aucune photo pour l’instant</h2><p>${isAdmin() ? 'Appuie sur + ou glisse tes fichiers ici.' : 'Les photos apparaîtront ici.'}</p></div>`;
+    return;
+  }
+  if (S.seg === 'all') {
+    if (libraryDirty || el.dataset.seg !== 'all') {
+      const asc = [...items].reverse(); // ordre chronologique, plus récent en bas comme sur iPhone
+      renderDays(el, asc);
+      el.dataset.seg = 'all';
+      libraryDirty = false;
+      if (!el._scrolledOnce) { el._scrolledOnce = true; requestAnimationFrame(() => window.scrollTo(0, document.documentElement.scrollHeight)); }
+    }
+    return;
+  }
+  el.dataset.seg = S.seg;
+  libraryDirty = true;
+  const groups = new Map();
+  for (const it of items) {
+    if (!it.d) continue;
+    const k = S.seg === 'years' ? `${it.d.getFullYear()}` : `${it.d.getFullYear()}-${String(it.d.getMonth() + 1).padStart(2, '0')}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(it);
+  }
+  const keys = [...groups.keys()].sort();
+  el.innerHTML = `<div class="cards">${keys.map((k) => {
+    const list = groups.get(k);
+    const d = list[0].d;
+    const title = S.seg === 'years' ? String(d.getFullYear()) : cap(F.month.format(d));
+    const sub = topPlaces(list).join(', ');
+    return cardHtml({ id: k, title, sub, list, wide: true });
+  }).join('')}</div>`;
+  el.onclick = (e) => {
+    const c = e.target.closest('[data-card]');
+    if (!c) return;
+    const k = c.dataset.card;
+    if (S.seg === 'years') {
+      S.seg = 'months';
+      renderLibrary();
+      updateChrome();
+      const target = $(`#view-library [data-card^="${k}-"]`);
+      if (target) target.scrollIntoView({ block: 'start' });
+    } else {
+      S.seg = 'all';
+      renderLibrary();
+      updateChrome();
+      const [y, m] = k.split('-').map(Number);
+      const sec = $$('#view-library .day').find((s) => s._items[0].d && s._items[0].d.getFullYear() === y && s._items[0].d.getMonth() === m - 1);
+      if (sec) sec.scrollIntoView({ block: 'start' }), window.scrollBy(0, -60);
+    }
+  };
+  requestAnimationFrame(() => { if (S.seg !== 'all') window.scrollTo(0, document.documentElement.scrollHeight); });
+}
+
+// Zoom de la grille : pincer (tactile), Ctrl + molette, ou touches + / −
+const COLS = [1, 2, 3, 4, 5, 7, 9, 12];
+function defaultCols() { return window.innerWidth < 600 ? 4 : window.innerWidth < 1000 ? 6 : 8; }
+let cols = Number(store.get(COLS_STORE)) || defaultCols();
+function nearestColsIndex(c) { let best = 0; COLS.forEach((v, i) => { if (Math.abs(v - c) < Math.abs(COLS[best] - c)) best = i; }); return best; }
+function setCols(c, anchorEl) {
+  const before = anchorEl ? anchorEl.getBoundingClientRect().top : 0;
+  cols = c;
+  document.documentElement.style.setProperty('--cols', c);
+  document.documentElement.style.setProperty('--gap', c >= 9 ? '1px' : '2px');
+  store.set(COLS_STORE, c);
+  if (anchorEl) window.scrollBy(0, anchorEl.getBoundingClientRect().top - before);
+}
+setCols(cols);
+function zoomGrid(dir, anchor) {
+  const i = nearestColsIndex(cols);
+  const j = Math.max(1, Math.min(COLS.length - 1, i + dir));
+  if (j !== i) setCols(COLS[j], anchor);
+}
+let pinch = null;
+document.addEventListener('touchstart', (e) => {
+  if (e.touches.length === 2 && !viewer.isOpen() && e.target.closest('.grid')) {
+    const [a, b] = e.touches;
+    pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), done: false, anchor: e.target.closest('.tile') };
+  }
+}, { passive: true });
+document.addEventListener('touchmove', (e) => {
+  if (!pinch || e.touches.length !== 2 || pinch.done) return;
+  const [a, b] = e.touches;
+  const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  if (d / pinch.d > 1.35) { zoomGrid(-1, pinch.anchor); pinch.done = true; }
+  else if (d / pinch.d < 0.74) { zoomGrid(1, pinch.anchor); pinch.done = true; }
+}, { passive: true });
+document.addEventListener('touchend', (e) => { if (e.touches.length < 2) pinch = null; }, { passive: true });
+window.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey || viewer.isOpen()) return;
+  const anchor = document.elementFromPoint(e.clientX, e.clientY)?.closest('.tile');
+  if (!anchor) return;
+  e.preventDefault();
+  zoomGrid(e.deltaY < 0 ? -1 : 1, anchor);
+}, { passive: false });
+document.addEventListener('keydown', (e) => {
+  if (viewer.isOpen() || e.target.closest('input, textarea, dialog')) return;
+  if (e.key === '+' || e.key === '=') zoomGrid(-1);
+  if (e.key === '-') zoomGrid(1);
+});
+
+// Défilement rapide
+(function scrubber() {
+  const sc = $('#scrubber');
+  const th = $('#scrubThumb');
+  const lab = $('#scrubLabel');
+  let hideT;
+  const range = () => document.documentElement.scrollHeight - window.innerHeight;
+  const place = () => {
+    const h = sc.clientHeight - 40;
+    th.style.top = `${(window.scrollY / Math.max(1, range())) * h}px`;
+  };
+  window.addEventListener('scroll', () => {
+    if (sc.hidden) return;
+    place();
+    sc.classList.add('show');
+    clearTimeout(hideT);
+    hideT = setTimeout(() => sc.classList.remove('show'), 1300);
+  }, { passive: true });
+  const secs = () => $$('#view-library .day');
+  const drag = (y) => {
+    const r = sc.getBoundingClientRect();
+    const f = Math.max(0, Math.min(1, (y - r.top - 20) / (r.height - 40)));
+    window.scrollTo(0, f * range());
+    place();
+    lab.style.top = th.style.top;
+    lab.style.marginTop = '20px';
+    const all = secs();
+    let cur = all[0];
+    for (const s of all) { if (s.offsetTop <= window.scrollY + 120) cur = s; else break; }
+    lab.textContent = cur ? cur.dataset.label : '';
+  };
+  sc.addEventListener('pointerdown', (e) => {
+    sc.setPointerCapture(e.pointerId);
+    sc.classList.add('drag');
+    drag(e.clientY);
+  });
+  sc.addEventListener('pointermove', (e) => { if (sc.classList.contains('drag')) drag(e.clientY); });
+  const up = () => sc.classList.remove('drag');
+  sc.addEventListener('pointerup', up);
+  sc.addEventListener('pointercancel', up);
+})();
+
+// ---------------------------------------------------------------------------------------
+// Pour toi : Ce jour-là, voyages, récents
+// ---------------------------------------------------------------------------------------
+function memories() {
+  const out = [];
+  const now = new Date();
+  const items = S.items.filter((it) => it.d);
+  // Ce jour-là (±3 jours selon disponibilité)
+  for (const win of [0, 3]) {
+    const list = items.filter((it) => {
+      if (it.d.getFullYear() >= now.getFullYear()) return false;
+      const a = new Date(now.getFullYear(), it.d.getMonth(), it.d.getDate());
+      return Math.abs(a - new Date(now.getFullYear(), now.getMonth(), now.getDate())) <= win * 86400000;
+    });
+    if (list.length) {
+      const years = [...new Set(list.map((it) => it.d.getFullYear()))].sort((a, b) => b - a);
+      out.push({ id: 'onthisday', title: 'Ce jour-là', sub: `${F.dm.format(now)} · ${years.slice(0, 4).join(', ')}`, list });
+      break;
+    }
+  }
+  // Voyages : jours passés loin du lieu le plus fréquent
+  const home = topPlaces(items, 1)[0];
+  const days = new Map();
+  for (const it of items) {
+    const p = placeOf(it);
+    const n = placeName(p);
+    if (!n || n === home) continue;
+    const k = it.d.toDateString();
+    if (!days.has(k)) days.set(k, { d: new Date(it.d.getFullYear(), it.d.getMonth(), it.d.getDate()), list: [], country: p.p });
+    days.get(k).list.push(it);
+  }
+  const sorted = [...days.values()].sort((a, b) => a.d - b.d);
+  const trips = [];
+  for (const day of sorted) {
+    const last = trips[trips.length - 1];
+    if (last && (day.d - last.end) <= 2 * 86400000 && last.country === day.country) { last.end = day.d; last.list.push(...day.list); }
+    else trips.push({ start: day.d, end: day.d, country: day.country, list: [...day.list] });
+  }
+  trips.filter((t) => t.list.length >= 6).reverse().slice(0, 12).forEach((t, i) => {
+    const places = topPlaces(t.list, 2).join(' et ');
+    const sameMonth = t.start.getMonth() === t.end.getMonth() && t.start.getFullYear() === t.end.getFullYear();
+    const sub = sameMonth ? cap(F.month.format(t.start)) : `${cap(F.monthShort.format(t.start))} – ${F.monthShort.format(t.end)}`;
+    out.push({ id: 'trip' + i, title: places || t.country, sub, list: t.list.sort(byDateDesc) });
+  });
+  // Meilleurs moments de chaque année
+  const years = [...new Set(items.map((it) => it.d.getFullYear()))].sort((a, b) => b - a);
+  for (const y of years.slice(0, 6)) {
+    const list = items.filter((it) => it.d.getFullYear() === y);
+    if (list.length >= 8) out.push({ id: 'year' + y, title: `${y}`, sub: 'Rétrospective de l’année', list });
+  }
+  return out;
+}
+function renderForYou() {
+  setTitle('Pour toi');
+  const el = $('#view-foryou');
+  const mem = memories();
+  S._mem = mem;
+  const recent = S.items.filter((it) => it.d && Date.now() - it.d < 30 * 86400000);
+  const added = [...S.items].sort((a, b) => (a.u < b.u ? 1 : -1)).slice(0, 60);
+  let html = '';
+  if (!S.items.length) html = '<div class="empty"><h2>Rien pour l’instant</h2><p>Tes souvenirs apparaîtront ici dès que tu auras ajouté des photos.</p></div>';
+  if (mem.length) html += `<div class="section-title"><h2>Souvenirs</h2></div><div class="rail">${mem.map((m) => cardHtml({ id: m.id, title: m.title, sub: m.sub, list: m.list })).join('')}</div>`;
+  if (recent.length) html += `<div class="section-title"><h2>30 derniers jours</h2><button data-go="recent">Tout voir</button></div><div class="rail">${cardHtml({ id: 'recent', title: 'Récemment', sub: plural(recent.length, 'élément'), list: recent })}</div>`;
+  if (added.length) html += `<div class="section-title"><h2>Ajoutés récemment</h2><button data-go="added">Tout voir</button></div><div class="grid" style="--cols:${Math.min(6, Math.max(3, cols))}">${added.slice(0, 18).map(tileHtml).join('')}</div>`;
+  el.innerHTML = html;
+  el._list = added;
+  el.onclick = (e) => {
+    const go = e.target.closest('[data-go],[data-card]');
+    if (!go) return;
+    const id = go.dataset.go || go.dataset.card;
+    if (id === 'recent') return pushSub({ title: 'Récemment', back: 'Pour toi', grid: true, items: () => S.items.filter((it) => it.d && Date.now() - it.d < 30 * 86400000) });
+    if (id === 'added') return pushSub({ title: 'Ajoutés récemment', back: 'Pour toi', grid: true, items: () => [...S.items].sort((a, b) => (a.u < b.u ? 1 : -1)).slice(0, 500) });
+    const m = (S._mem || []).find((x) => x.id === id);
+    if (m) pushSub({ title: m.title, back: 'Pour toi', grid: true, sub: () => m.sub, items: () => m.list });
+  };
+}
+
+// ---------------------------------------------------------------------------------------
+// Albums
+// ---------------------------------------------------------------------------------------
+const ICONS = {
+  heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
+  video: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 10.5l5-3v9l-5-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  selfie: '<svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 19a6.5 6.5 0 0 1 13 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  shot: '<svg viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10.5 5h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  raw: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><text x="12" y="15" text-anchor="middle" font-size="6.5" font-weight="800" fill="currentColor" font-family="sans-serif">RAW</text></svg>',
+  snap: '<svg viewBox="0 0 24 24"><path d="M12 3.5c3 0 5 2.2 5 5v2.2l1.6-.5c.6.6 0 1.3-1.3 1.8.6 1.7 1.8 3 3.2 3.4-.3.8-1.4 1-2.4 1.1l-.4 1.3c-1.3-.2-2.5.1-3.4.9-.8.6-1.5.8-2.3.8s-1.5-.2-2.3-.8c-.9-.8-2.1-1.1-3.4-.9l-.4-1.3c-1-.1-2.1-.3-2.4-1.1 1.4-.4 2.6-1.7 3.2-3.4-1.3-.5-1.9-1.2-1.3-1.8l1.6.5V8.5c0-2.8 2-5 5-5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+  pano: '<svg viewBox="0 0 24 24"><path d="M3 7c6 2 12 2 18 0v10c-6-2-12-2-18 0z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  map: '<svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="10" r="2.3" fill="currentColor"/></svg>',
+  clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  album: '<svg viewBox="0 0 24 24"><rect x="4" y="7" width="13" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4h9.5A2.5 2.5 0 0 1 20 6.5V16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+};
+const SMART = [
+  { id: 'videos', name: 'Vidéos', icon: 'video', f: (it) => it.video },
+  { id: 'selfies', name: 'Selfies', icon: 'selfie', f: (it) => it.selfie },
+  { id: 'shots', name: 'Captures d’écran', icon: 'shot', f: (it) => it.shot },
+  { id: 'pano', name: 'Panoramas', icon: 'pano', f: (it) => it.pano },
+  { id: 'raw', name: 'RAW', icon: 'raw', f: (it) => it.raw },
+  { id: 'snap', name: 'Snapchat', icon: 'snap', f: (it) => it.snap },
+];
+function openSmart(id) {
+  const s = SMART.find((x) => x.id === id);
+  if (s) pushSub({ title: s.name, back: 'Albums', grid: true, items: () => S.items.filter(s.f) });
+}
+function openFavorites(back = 'Albums') {
+  pushSub({ title: 'Favoris', back, grid: true, emptyTitle: 'Aucun favori', emptyText: 'Touche ♡ sur une photo pour l’ajouter ici.', items: () => S.items.filter((it) => S.favs.has(it.b)) });
+}
+function openMapView(center, back = 'Albums') {
+  pushSub({ title: 'Lieux', back, map: true, center, items: () => S.items.filter((it) => it.m && it.m.g) });
+}
+function openAlbum(id) {
+  const a = S.lib.albums.find((x) => x.id === id);
+  if (a) pushSub({ title: a.name, back: 'Albums', grid: true, album: a, items: () => { const cur = S.lib.albums.find((x) => x.id === id); return cur ? albumItems(cur) : []; } });
+}
+function renderAlbums() {
+  setTitle('Albums');
+  const el = $('#view-albums');
+  const favs = S.items.filter((it) => S.favs.has(it.b));
+  const geo = S.items.filter((it) => it.m && it.m.g);
+  const recentAdded = [...S.items].sort((a, b) => (a.u < b.u ? 1 : -1));
+  const albumCard = (id, name, list, icon) => {
+    const cover = thumbUrl(list.find((it) => thumbUrl(it)));
+    return `<button class="album" data-album="${esc(id)}"><div class="cover">${cover ? `<img loading="lazy" alt="" src="${cover}">` : ICONS[icon || 'album']}</div><b>${esc(name)}</b><span>${list.length.toLocaleString('fr-FR')}</span></button>`;
+  };
+  let html = `<div class="section-title"><h2>Mes albums</h2>${isAdmin() ? '<button data-act="newalbum">+ Nouvel album</button>' : ''}</div><div class="albums">`;
+  html += albumCard('__fav', 'Favoris', favs, 'heart');
+  html += albumCard('__recent', 'Ajoutés récemment', recentAdded.slice(0, 500), 'clock');
+  html += S.lib.albums.map((a) => albumCard(a.id, a.name, albumItems(a))).join('');
+  html += '</div>';
+  html += `<div class="section-title"><h2>Lieux</h2></div><div style="padding:0 16px"><button class="card wide" data-album="__map" style="aspect-ratio:21/9">${mosaicHtml(geo)}<div class="shade"></div><div class="cap"><b>Carte</b><span>${plural(geo.length, 'élément localisé', 'éléments localisés')}${topPlaces(geo, 3).length ? ' · ' + topPlaces(geo, 3).join(', ') : ''}</span></div></button></div>`;
+  html += '<div class="section-title"><h2>Types de médias</h2></div><div class="list">';
+  for (const s of SMART) {
+    const n = S.items.filter(s.f).length;
+    if (!n && !['videos'].includes(s.id)) continue;
+    html += `<button data-album="__smart:${s.id}"><span class="ic">${ICONS[s.icon]}</span><span class="n">${s.name}</span><span class="c">${n.toLocaleString('fr-FR')}</span><span class="chev">›</span></button>`;
+  }
+  html += '</div>';
+  el.innerHTML = html;
+  el.onclick = async (e) => {
+    if (e.target.closest('[data-act="newalbum"]')) {
+      const name = await prompt2('Nouvel album', '', 'Créer');
+      if (name) { await mutateLib((l) => l.albums.unshift({ id: 'a' + Date.now().toString(36), name, items: [], created: new Date().toISOString() })); renderAlbums(); }
+      return;
+    }
+    const a = e.target.closest('[data-album]')?.dataset.album;
+    if (!a) return;
+    if (a === '__fav') openFavorites();
+    else if (a === '__recent') pushSub({ title: 'Ajoutés récemment', back: 'Albums', grid: true, items: () => [...S.items].sort((x, y) => (x.u < y.u ? 1 : -1)).slice(0, 500) });
+    else if (a === '__map') openMapView();
+    else if (a.startsWith('__smart:')) openSmart(a.slice(8));
+    else openAlbum(a);
+  };
+}
+
+// ---------------------------------------------------------------------------------------
+// Recherche
+// ---------------------------------------------------------------------------------------
+const MONTHS = ['janvier', 'fevrier', 'mars', 'avril', 'mai', 'juin', 'juillet', 'aout', 'septembre', 'octobre', 'novembre', 'decembre'];
+const SEASONS = { hiver: [11, 0, 1], printemps: [2, 3, 4], ete: [5, 6, 7], automne: [8, 9, 10] };
+function searchText(it) {
+  if (it._st && it._stv === S._stv) return it._st;
+  const parts = [it.n, it.m && it.m.on, it.m && it.m.cam, it.m && it.m.src];
+  if (it.d) {
+    parts.push(MONTHS[it.d.getMonth()], String(it.d.getFullYear()), F.long.format(it.d));
+    for (const [s, ms] of Object.entries(SEASONS)) if (ms.includes(it.d.getMonth())) parts.push(s);
+  }
+  const p = placeOf(it);
+  if (p) parts.push(p.c, p.r, p.p);
+  if (it.video) parts.push('video videos film');
+  else parts.push('photo photos');
+  if (S.favs.has(it.b)) parts.push('favori favoris coeur');
+  if (it.selfie) parts.push('selfie');
+  if (it.shot) parts.push('capture ecran screenshot');
+  if (it.raw) parts.push('raw dng');
+  if (it.snap) parts.push('snapchat snap');
+  if (it.pano) parts.push('panorama');
+  for (const a of S.lib.albums) if (a.items.includes(it.b)) parts.push(a.name);
+  it._st = norm(parts.filter(Boolean).join(' '));
+  it._stv = S._stv;
+  return it._st;
+}
+function renderSearch() {
+  setTitle('Recherche');
+  const el = $('#view-search');
+  if (!el._built) {
+    el._built = true;
+    el.innerHTML = `<div class="searchbox"><label><svg viewBox="0 0 24 24" width="18" height="18"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M15.5 15.5l5 5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      <input id="q" type="search" placeholder="Lieux, dates, appareils, albums…" autocomplete="off" enterkeyhint="search"></label></div><div id="sres"></div>`;
+    const q = $('#q');
+    let t;
+    q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(runSearch, 120); });
+    el.addEventListener('click', (e) => {
+      const c = e.target.closest('[data-q]');
+      if (c) { q.value = c.dataset.q; runSearch(); }
+    });
+  }
+  S._stv = (S._stv || 0) + 1;
+  runSearch();
+}
+function runSearch() {
+  const q = $('#q').value;
+  const out = $('#sres');
+  const terms = norm(q).split(/\s+/).filter(Boolean);
+  if (!terms.length) {
+    const count = (f) => S.items.filter(f).length;
+    const placeCounts = new Map();
+    for (const it of S.items) { const p = placeOf(it); if (p) { const n = placeName(p); placeCounts.set(n, (placeCounts.get(n) || 0) + 1); } }
+    const countries = new Map();
+    for (const it of S.items) { const p = placeOf(it); if (p && p.p) countries.set(p.p, (countries.get(p.p) || 0) + 1); }
+    const years = new Map();
+    for (const it of S.items) if (it.d) years.set(it.d.getFullYear(), (years.get(it.d.getFullYear()) || 0) + 1);
+    const cams = new Map();
+    for (const it of S.items) if (it.m && it.m.cam) cams.set(it.m.cam, (cams.get(it.m.cam) || 0) + 1);
+    const chip = (label, n, query = label) => `<button class="chip" data-q="${esc(query)}">${esc(label)}<small>${n}</small></button>`;
+    let html = '';
+    if (placeCounts.size) html += `<div class="section-title"><h2>Lieux</h2></div><div class="chips">${[...placeCounts].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([n, c]) => chip(n, c)).join('')}${[...countries].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([n, c]) => chip(n, c)).join('')}</div>`;
+    if (years.size) html += `<div class="section-title"><h2>Années</h2></div><div class="chips">${[...years].sort((a, b) => b[0] - a[0]).map(([y, c]) => chip(String(y), c)).join('')}</div>`;
+    html += `<div class="section-title"><h2>Types</h2></div><div class="chips">${[
+      ['Vidéos', count((it) => it.video), 'video'], ['Favoris', count((it) => S.favs.has(it.b)), 'favori'], ['Selfies', count((it) => it.selfie), 'selfie'],
+      ['Captures d’écran', count((it) => it.shot), 'capture'], ['Snapchat', count((it) => it.snap), 'snapchat'], ['RAW', count((it) => it.raw), 'raw'],
+    ].filter((x) => x[1]).map(([l, n, qq]) => chip(l, n, qq)).join('')}</div>`;
+    if (cams.size) html += `<div class="section-title"><h2>Appareils</h2></div><div class="chips">${[...cams].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([n, c]) => chip(n, c)).join('')}</div>`;
+    html += '<p class="result-count" style="margin-top:18px">Astuce : combine les mots, par ex. « Marseille 2022 », « vidéo été », « juin snapchat ».</p>';
+    out.innerHTML = html;
+    return;
+  }
+  const res = S.items.filter((it) => { const st = searchText(it); return terms.every((t) => st.includes(t)); });
+  out.innerHTML = `<div class="result-count">${plural(res.length, 'résultat')}</div><div id="sgrid"></div>`;
+  if (res.length) renderDays($('#sgrid'), res, { groupBy: 'month' });
+}
+
+// ---------------------------------------------------------------------------------------
+// Sélection multiple
+// ---------------------------------------------------------------------------------------
+function startSelect() {
+  S.selecting = true;
+  S.sel.clear();
+  document.body.classList.add('selecting');
+  $$('.day-h .selall').forEach((b) => (b.hidden = false));
+  $('#selectBtn').textContent = 'Annuler';
+  $('#selectBtn').classList.add('on');
+  updateSel();
+  updateChrome();
+}
+function endSelect() {
+  S.selecting = false;
+  S.sel.clear();
+  document.body.classList.remove('selecting');
+  $$('.tile.sel').forEach((t) => t.classList.remove('sel'));
+  $$('.day-h .selall').forEach((b) => (b.hidden = true));
+  $('#selectBtn').textContent = 'Sélectionner';
+  $('#selectBtn').classList.remove('on');
+  updateChrome();
+}
+function updateSel() {
+  const n = S.sel.size;
+  $('#selCount').textContent = n ? plural(n, 'élément sélectionné', 'éléments sélectionnés') : 'Sélectionne des éléments';
+  $$('#selbar button').forEach((b) => (b.disabled = !n));
+  const allFav = n && [...S.sel].every((b) => S.favs.has(b));
+  const fb = $('#selbar [data-sel="fav"]');
+  fb.style.color = allFav ? 'var(--heart)' : '';
+  $$('.admin-only', $('#selbar')).forEach((b) => (b.hidden = !isAdmin()));
+}
+function toggleTile(tile, force) {
+  const b = tile.dataset.b;
+  const on = force ?? !S.sel.has(b);
+  if (on) S.sel.add(b); else S.sel.delete(b);
+  $$(`.tile[data-b="${b}"]`).forEach((t) => t.classList.toggle('sel', on));
+}
+$('#selectBtn').onclick = () => (S.selecting ? endSelect() : startSelect());
+
+// Clic sur une tuile : ouvre la visionneuse, ou sélectionne
+document.addEventListener('click', (e) => {
+  const all = e.target.closest('.selall');
+  if (all) {
+    const sec = all.closest('.day');
+    const tiles = $$('.tile', sec);
+    const on = !tiles.every((t) => S.sel.has(t.dataset.b));
+    tiles.forEach((t) => toggleTile(t, on));
+    updateSel();
+    return;
+  }
+  const tile = e.target.closest('.tile');
+  if (!tile || e.target.closest('#viewer')) return;
+  if (S.selecting) { if (!dragSel.moved) toggleTile(tile); updateSel(); return; }
+  const container = tile.closest('[id^="view-"]');
+  let list = (tile.closest('#sgrid') || tile.closest('#view-sub > div:last-child') || container)._list || S.items;
+  if (container.id === 'view-library') list = $('#view-library')._list || S.items;
+  const i = list.findIndex((it) => it.b === tile.dataset.b);
+  openViewer(list, Math.max(0, i));
+});
+// Glisser pour sélectionner plusieurs tuiles d'un coup
+const dragSel = { on: false, moved: false, to: true };
+document.addEventListener('pointerdown', (e) => {
+  dragSel.moved = false;
+  if (!S.selecting || e.pointerType === 'touch') return;
+  const t = e.target.closest('.tile');
+  if (!t) return;
+  dragSel.on = true;
+  dragSel.to = !S.sel.has(t.dataset.b);
+  dragSel.start = t;
+});
+document.addEventListener('pointermove', (e) => {
+  if (!dragSel.on) return;
+  const t = document.elementFromPoint(e.clientX, e.clientY)?.closest('.tile');
+  if (!t) return;
+  if (t !== dragSel.start || dragSel.moved) {
+    if (!dragSel.moved) { toggleTile(dragSel.start, dragSel.to); dragSel.moved = true; }
+    toggleTile(t, dragSel.to);
+    updateSel();
+  }
+});
+document.addEventListener('pointerup', () => { dragSel.on = false; setTimeout(() => (dragSel.moved = false), 0); });
+
+$('#selbar').addEventListener('click', async (e) => {
+  const act = e.target.closest('[data-sel]')?.dataset.sel;
+  const bs = [...S.sel];
+  if (!act || !bs.length) return;
+  const items = bs.map((b) => S.byB.get(b)).filter(Boolean);
+  try {
+    if (act === 'fav') await setFav(bs, !bs.every((b) => S.favs.has(b)));
+    if (act === 'album') await addToAlbum(bs);
+    if (act === 'download') await downloadItems(items);
+    if (act === 'share') await shareItems(items);
+    if (act === 'delete') {
+      const sub = S.stack[S.stack.length - 1];
+      if (sub && sub.album) {
+        const choice = await new Promise((resolve) => dialog(`<h2>${plural(bs.length, 'élément')}</h2><p>Retirer de l’album « ${esc(sub.album.name)} » ou supprimer définitivement de la photothèque ?</p>
+          <div class="row"><button class="btn" value="no">Annuler</button><button class="btn" value="remove">Retirer de l’album</button><button class="btn danger" value="delete">Supprimer</button></div>`, resolve));
+        if (choice === 'remove') {
+          await mutateLib((l) => { const a = l.albums.find((x) => x.id === sub.album.id); if (a) a.items = a.items.filter((b) => !S.sel.has(b)); });
+          endSelect(); refreshAll(); return;
+        }
+        if (choice !== 'delete') return;
+      } else if (!await ask(`Supprimer ${plural(bs.length, 'élément')} ?`, 'Les originaux seront effacés définitivement du stockage. Cette action est irréversible.')) return;
+      await deleteItems(bs);
+    }
+    if (act !== 'share' && act !== 'download') endSelect();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+// ---------------------------------------------------------------------------------------
+// Actions sur les fichiers
+// ---------------------------------------------------------------------------------------
+const fileCache = new Map();
+export function fileInfo(b) {
+  if (!fileCache.has(b)) {
+    const p = api(`/api/file?b=${encodeURIComponent(b)}`);
+    p.catch(() => fileCache.delete(b));
+    fileCache.set(b, p);
+    setTimeout(() => fileCache.delete(b), 5 * 3600 * 1000);
+  }
+  return fileCache.get(b);
+}
+async function downloadItems(items) {
+  toast(items.length > 1 ? `Téléchargement de ${items.length} originaux…` : 'Téléchargement de l’original…');
+  for (const it of items) {
+    const f = await fileInfo(it.b);
+    const a = document.createElement('a');
+    a.href = f.dl;
+    a.download = it.n;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    await new Promise((r) => setTimeout(r, 700));
+  }
+}
+async function shareItems(items) {
+  const total = items.reduce((s, it) => s + it.s, 0);
+  if (!navigator.canShare || total > 300 * 1024 * 1024) return downloadItems(items);
+  toast('Préparation du partage…', 20000);
+  const files = [];
+  for (const it of items) {
+    const f = await fileInfo(it.b);
+    const blob = await (await fetch(f.o)).blob();
+    files.push(new File([blob], (f.meta && f.meta.originalName) || it.n, { type: blob.type || 'application/octet-stream' }));
+  }
+  $('#toast').hidden = true;
+  if (!navigator.canShare({ files })) return downloadItems(items);
+  try { await navigator.share({ files }); } catch (e) { if (e.name !== 'AbortError') toast(`Partage impossible : ${e.message}`); }
+}
+async function deleteItems(bs) {
+  let n = 0;
+  toast(`Suppression…`, 30000);
+  for (const b of bs) {
+    await api('/api/delete', { method: 'POST', body: { b } });
+    n++;
+  }
+  const gone = new Set(bs);
+  S.items = S.items.filter((it) => !gone.has(it.b));
+  indexItems();
+  if (S.lib.favorites.some((b) => gone.has(b)) || S.lib.albums.some((a) => a.items.some((b) => gone.has(b)))) {
+    await mutateLib((l) => { l.favorites = l.favorites.filter((b) => !gone.has(b)); l.albums.forEach((a) => (a.items = a.items.filter((b) => !gone.has(b)))); }).catch(() => {});
+  }
+  toast(plural(n, 'élément supprimé', 'éléments supprimés'));
+  refreshAll();
+}
+
+// ---------------------------------------------------------------------------------------
+// Visionneuse
+// ---------------------------------------------------------------------------------------
+const viewer = createViewer({
+  el: $('#viewer'),
+  fileInfo, thumbUrl, isFav, isAdmin, placeOf, fmtSize, baseDate, F, esc, cap, toast,
+  onFav: async (it, on) => setFav([it.b], on),
+  onAlbum: (it) => addToAlbum([it.b]),
+  onShare: (it) => shareItems([it]),
+  onDownload: (it) => downloadItems([it]),
+  onDelete: async (it) => {
+    if (!await ask('Supprimer cet élément ?', 'L’original sera effacé définitivement du stockage.')) return false;
+    await deleteItems([it.b]);
+    return true;
+  },
+  onMap: (it) => { viewer.close(); openMapView(it.m && it.m.g, 'Retour'); },
+});
+export function openViewer(list, i, opts = {}) {
+  history.pushState({ viewer: true }, '');
+  viewer.open(list, i, opts);
+}
+viewer.onClosed = () => { if (history.state && history.state.viewer) history.back(); };
+
+// ---------------------------------------------------------------------------------------
+// Chargement
+// ---------------------------------------------------------------------------------------
+async function load() {
+  const data = await api('/api/list');
+  S.role = data.role;
+  S.thumb = data.thumb;
+  S.items = data.items;
+  indexItems();
+  $$('.admin-only').forEach((el) => (el.hidden = data.role !== 'admin'));
+  libraryDirty = true;
+}
+async function loadMeta() {
+  try {
+    const r = await api('/api/meta');
+    S.meta = r.index || {};
+    S.items.forEach((it) => { it.m = S.meta[it.b] || null; enrich(it); });
+    S._stv = (S._stv || 0) + 1;
+    if (r.pending) setTimeout(loadMeta, 3000);
+  } catch (e) { console.warn('index', e); }
+}
+
 function readKeyFromUrl() {
   const h = new URLSearchParams(location.hash.slice(1));
   const k = h.get('k') || h.get('cle');
@@ -85,14 +1065,10 @@ function readKeyFromUrl() {
   }
   return k || store.get(KEY_STORE);
 }
-
 function showLock(msg = '') {
   $('#lock').hidden = false;
-  $('#gallery').hidden = true;
   $('#lockErr').textContent = msg;
-  $('#stats').textContent = '';
 }
-
 $('#keyForm').addEventListener('submit', (e) => {
   e.preventDefault();
   let k = $('#keyInput').value.trim();
@@ -100,262 +1076,73 @@ $('#keyForm').addEventListener('submit', (e) => {
   if (m) k = decodeURIComponent(m[1]);
   if (!k) return;
   store.set(KEY_STORE, k);
-  state.key = k;
   boot();
 });
 
-// --- Galerie -----------------------------------------------------------------------------
-const monthFmt = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' });
-const longFmt = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-
-function thumbUrl(it) {
-  return it.t && state.thumb ? state.thumb.pre + it.b + state.thumb.suf + it.t : null;
-}
-
-function render() {
-  const g = $('#gallery');
-  g.innerHTML = '';
-  const items = state.items;
-  const total = items.reduce((s, it) => s + it.s, 0);
-  const nVid = items.filter((it) => isVideoName(it.n)).length;
-  $('#stats').textContent = items.length
-    ? `${items.length.toLocaleString('fr-FR')} élément${items.length > 1 ? 's' : ''}${nVid ? ` dont ${nVid} vidéo${nVid > 1 ? 's' : ''}` : ''} · ${fmtSize(total)}`
-    : '';
-  if (!items.length) {
-    g.innerHTML = `<div class="empty"><h2>Aucune photo pour l'instant</h2><p>${
-      state.role === 'admin' ? 'Appuie sur « Ajouter » ou glisse tes fichiers ici.' : 'Les photos apparaîtront ici.'
-    }</p></div>`;
-    return;
-  }
-  let section;
-  let grid;
-  let lastKey = null;
-  let count = 0;
-  items.forEach((it, i) => {
-    const d = baseDate(it.b);
-    const key = d ? `${d.getFullYear()}-${d.getMonth()}` : 'nodate';
-    if (key !== lastKey) {
-      if (section) section.querySelector('small').textContent = count;
-      section = document.createElement('section');
-      section.className = 'group';
-      const label = d ? monthFmt.format(d) : 'Date inconnue';
-      section.innerHTML = `<h2>${label.charAt(0).toUpperCase() + label.slice(1)}<small></small></h2>`;
-      grid = document.createElement('div');
-      grid.className = 'grid';
-      section.appendChild(grid);
-      g.appendChild(section);
-      lastKey = key;
-      count = 0;
-    }
-    count++;
-    const tile = document.createElement('button');
-    tile.className = 'tile';
-    tile.dataset.i = i;
-    const url = thumbUrl(it);
-    const video = isVideoName(it.n);
-    tile.setAttribute('aria-label', `${video ? 'Vidéo' : 'Photo'} ${d ? longFmt.format(d) : it.n}`);
-    tile.innerHTML = url
-      ? `<img loading="lazy" decoding="async" alt="" src="${url}">`
-      : `<span class="ph">${ext(it.n) || 'fichier'}</span>`;
-    if (video) tile.insertAdjacentHTML('beforeend', '<span class="badge">▶ vidéo</span>');
-    else if (['dng', 'cr2', 'cr3', 'nef', 'arw', 'raf'].includes(ext(it.n))) tile.insertAdjacentHTML('beforeend', '<span class="badge">RAW</span>');
-    grid.appendChild(tile);
-  });
-  if (section) section.querySelector('small').textContent = count;
-  g.querySelectorAll('img').forEach((img) => {
-    if (img.complete) img.classList.add('ok');
-    else img.onload = () => img.classList.add('ok');
-  });
-}
-
-$('#gallery').addEventListener('click', (e) => {
-  const t = e.target.closest('.tile');
-  if (t) openViewer(+t.dataset.i);
-});
-
-async function load() {
-  const data = await api('/api/list');
-  state.role = data.role;
-  state.thumb = data.thumb;
-  state.items = data.items;
-  document.querySelectorAll('.admin-only').forEach((el) => (el.hidden = data.role !== 'admin'));
-  render();
-}
-
 async function boot() {
-  state.key = readKeyFromUrl();
-  if (!state.key) return showLock();
+  S.key = readKeyFromUrl();
+  if (!S.key) return showLock();
   try {
     await load();
     $('#lock').hidden = true;
-    $('#gallery').hidden = false;
-    if (state.role === 'admin') {
+    renderTab();
+    await Promise.all([loadLib().catch(() => {}), loadPlaces().catch(() => {}), loadMeta()]);
+    refreshAll();
+    if (isAdmin()) {
       await takeSharedFiles();
-      fixMissing();
+      fixMissing().then(geocodeMissing);
     }
   } catch (e) {
-    if (e.status === 401) {
-      store.del(KEY_STORE);
-      showLock('Ce lien n’est pas (ou plus) valide.');
-    } else {
-      showLock(`Impossible de charger : ${e.message}`);
+    if (e.status === 401) { store.del(KEY_STORE); showLock('Ce lien n’est pas (ou plus) valide.'); }
+    else showLock(`Impossible de charger : ${e.message}`);
+  }
+}
+async function reloadAll() {
+  await load();
+  await loadMeta();
+  refreshAll();
+  geocodeMissing();
+}
+
+// ---------------------------------------------------------------------------------------
+// Envoi de fichiers
+// ---------------------------------------------------------------------------------------
+function put(url, blob, contentType, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', url);
+    if (contentType) xhr.setRequestHeader('Content-Type', contentType);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(e.loaded / e.total);
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Stockage : HTTP ${xhr.status}`)));
+    xhr.onerror = () => reject(new Error('Réseau interrompu'));
+    xhr.send(blob);
+  });
+}
+/** Envoi avec nouvelles tentatives (réseau mobile instable). */
+async function putRetry(url, blob, type, onProgress, tries = 3) {
+  for (let i = 1; ; i++) {
+    try { return await put(url, blob, type, onProgress); } catch (e) {
+      if (i >= tries) throw e;
+      await new Promise((r) => setTimeout(r, 1500 * i));
     }
   }
 }
-
-// --- Visionneuse ---------------------------------------------------------------------------
-const fileCache = new Map();
-function fileInfo(b) {
-  if (!fileCache.has(b)) {
-    const p = api(`/api/file?b=${encodeURIComponent(b)}`);
-    p.catch(() => fileCache.delete(b));
-    fileCache.set(b, p);
-  }
-  return fileCache.get(b);
+function mimeFor(name, blob) {
+  if (blob.type) return blob.type;
+  return ({
+    heic: 'image/heic', heif: 'image/heif', hif: 'image/heif', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
+    webp: 'image/webp', gif: 'image/gif', dng: 'image/x-adobe-dng', mov: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/mp4',
+    '3gp': 'video/3gpp', webm: 'video/webm',
+  })[ext(name)] || 'application/octet-stream';
 }
 
-const SAFARI = /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
-const browserShows = (name) => {
-  const e = ext(name);
-  return ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif'].includes(e) || (SAFARI && ['heic', 'heif'].includes(e));
-};
-
-async function openViewer(i) {
-  if (i < 0 || i >= state.items.length) return;
-  state.viewIndex = i;
-  const it = state.items[i];
-  const v = $('#viewer');
-  v.hidden = false;
-  document.body.style.overflow = 'hidden';
-  const d = baseDate(it.b);
-  $('#vDate').textContent = d ? longFmt.format(d) : 'Date inconnue';
-  $('#vName').textContent = `${it.n} · ${fmtSize(it.s)}`;
-  $('#vPrev').disabled = i === 0;
-  $('#vNext').disabled = i === state.items.length - 1;
-  const stage = $('#vStage');
-  stage.innerHTML = '';
-  const low = thumbUrl(it);
-  if (low && !isVideoName(it.n)) stage.innerHTML = `<img src="${low}" alt="">`;
-  else stage.innerHTML = '<div class="spin">Chargement…</div>';
-  $('#vDl').removeAttribute('href');
-  try {
-    const f = await fileInfo(it.b);
-    if (state.viewIndex !== i) return;
-    $('#vDl').href = f.dl;
-    if (isVideoName(it.n)) {
-      stage.innerHTML = '';
-      const vid = document.createElement('video');
-      vid.controls = true;
-      vid.playsInline = true;
-      vid.preload = 'metadata';
-      if (it.p) vid.poster = f.p;
-      vid.src = f.o;
-      vid.onerror = () => {
-        stage.insertAdjacentHTML('beforeend', '<p class="muted" style="position:absolute;bottom:20px;padding:0 20px;text-align:center">Ce navigateur ne sait pas lire ce format vidéo. Utilise « Original ↓ » pour la télécharger.</p>');
-      };
-      stage.appendChild(vid);
-    } else {
-      const src = it.p ? f.p : browserShows(it.n) ? f.o : null;
-      if (src) {
-        const img = new Image();
-        img.alt = '';
-        img.onload = () => state.viewIndex === i && stage.replaceChildren(img);
-        img.src = src;
-      } else if (!low) {
-        stage.innerHTML = '<div class="spin">Aperçu indisponible : télécharge l’original.</div>';
-      }
-    }
-    renderInfo(it, f);
-    // Préchargement des voisins.
-    [i - 1, i + 1].forEach((j) => state.items[j] && fileInfo(state.items[j].b).then((nf) => {
-      if (state.items[j].p) new Image().src = nf.p;
-    }).catch(() => {}));
-  } catch (e) {
-    stage.innerHTML = `<div class="spin">Erreur : ${e.message}</div>`;
-  }
-}
-
-function renderInfo(it, f) {
-  const m = f.meta || {};
-  const x = m.exif || {};
-  const rows = [];
-  const d = baseDate(it.b);
-  rows.push(['Date', d ? longFmt.format(d) : 'inconnue']);
-  if (m.dateSource) rows.push(['Source de la date', { exif: 'EXIF de la photo', 'video-apple': 'métadonnées vidéo Apple', 'video-mvhd': 'métadonnées vidéo', nom: 'nom du fichier', fichier: 'date du fichier', snapchat: 'export Snapchat', raccourci: 'Raccourci iPhone' }[m.dateSource] || m.dateSource]);
-  rows.push(['Fichier', m.originalName || f.name]);
-  rows.push(['Taille', fmtSize(f.size)]);
-  if (x.make || x.model) rows.push(['Appareil', [x.make, x.model].filter(Boolean).join(' ')]);
-  if (x.lens) rows.push(['Objectif', x.lens]);
-  if (x.width) rows.push(['Dimensions', `${x.width} × ${x.height}`]);
-  const shot = [x.fNumber && `ƒ/${x.fNumber}`, x.exposure && (x.exposure < 1 ? `1/${Math.round(1 / x.exposure)} s` : `${x.exposure} s`), x.iso && `ISO ${x.iso}`, x.focal && `${x.focal} mm`].filter(Boolean);
-  if (shot.length) rows.push(['Prise de vue', shot.join(' · ')]);
-  if (m.source) rows.push(['Ajoutée via', m.source]);
-  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  let html = `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}`;
-  if (m.gps) {
-    html += `<dt>Lieu</dt><dd><a href="https://www.openstreetmap.org/?mlat=${m.gps.lat}&mlon=${m.gps.lon}#map=15/${m.gps.lat}/${m.gps.lon}" target="_blank" rel="noopener noreferrer">${m.gps.lat}, ${m.gps.lon}</a></dd>`;
-  }
-  html += '</dl>';
-  if (state.role === 'admin') html += '<button class="btn danger" id="vDelete">Supprimer définitivement</button>';
-  $('#vInfo').innerHTML = html;
-  const del = $('#vDelete');
-  if (del) del.onclick = () => removeItem(it);
-}
-
-async function removeItem(it) {
-  if (!confirm(`Supprimer définitivement « ${it.n} » ? Cette action est irréversible.`)) return;
-  try {
-    await api('/api/delete', { method: 'POST', body: { b: it.b } });
-    const i = state.items.indexOf(it);
-    state.items.splice(i, 1);
-    render();
-    if (state.items.length) openViewer(Math.min(i, state.items.length - 1));
-    else closeViewer();
-    toast('Élément supprimé');
-  } catch (e) {
-    toast(`Suppression impossible : ${e.message}`);
-  }
-}
-
-function closeViewer() {
-  $('#viewer').hidden = true;
-  $('#vStage').innerHTML = '';
-  $('#vInfo').hidden = true;
-  document.body.style.overflow = '';
-  state.viewIndex = -1;
-}
-
-$('#vClose').onclick = closeViewer;
-$('#vPrev').onclick = () => openViewer(state.viewIndex - 1);
-$('#vNext').onclick = () => openViewer(state.viewIndex + 1);
-$('#vInfoBtn').onclick = () => ($('#vInfo').hidden = !$('#vInfo').hidden);
-document.addEventListener('keydown', (e) => {
-  if ($('#viewer').hidden) return;
-  if (e.key === 'Escape') closeViewer();
-  if (e.key === 'ArrowLeft') openViewer(state.viewIndex - 1);
-  if (e.key === 'ArrowRight') openViewer(state.viewIndex + 1);
-});
-let touchX = null;
-$('#vStage').addEventListener('touchstart', (e) => {
-  touchX = e.touches.length === 1 ? e.touches[0].clientX : null;
-}, { passive: true });
-$('#vStage').addEventListener('touchend', (e) => {
-  if (touchX == null || (window.visualViewport && window.visualViewport.scale > 1.05)) return;
-  const dx = e.changedTouches[0].clientX - touchX;
-  if (Math.abs(dx) > 60) openViewer(state.viewIndex + (dx < 0 ? 1 : -1));
-  touchX = null;
-});
-
-// --- Envoi ---------------------------------------------------------------------------------
 const queue = { jobs: [], running: 0, done: 0, failed: 0, skipped: 0, total: 0, bytes: 0, sent: 0 };
-
-/** Ajoute des fichiers à envoyer. `preset` (optionnel) : { date, meta } connus d'avance (import Snapchat). */
 export function enqueue(entries) {
   if (!entries.length) return;
   $('#queue').hidden = false;
   for (const en of entries) {
     const li = document.createElement('li');
-    li.innerHTML = `<span class="n"></span><span class="s">en attente</span>`;
+    li.innerHTML = '<span class="n"></span><span class="s">en attente</span>';
     li.querySelector('.n').textContent = en.name;
     $('#queueList').appendChild(li);
     queue.jobs.push({ ...en, li });
@@ -365,15 +1152,13 @@ export function enqueue(entries) {
   updateQueue();
   pump();
 }
-
 function updateQueue() {
   const finished = queue.done + queue.failed + queue.skipped;
   $('#queueTitle').textContent = finished < queue.total
-    ? `Envoi ${finished + 1}/${queue.total}…`
+    ? `Envoi ${Math.min(finished + 1, queue.total)}/${queue.total}…`
     : `Terminé : ${queue.done} ajouté${queue.done > 1 ? 's' : ''}${queue.skipped ? `, ${queue.skipped} déjà présent${queue.skipped > 1 ? 's' : ''}` : ''}${queue.failed ? `, ${queue.failed} échec${queue.failed > 1 ? 's' : ''}` : ''}`;
   $('#queueBar').style.width = `${queue.bytes ? Math.min(100, (queue.sent / queue.bytes) * 100) : 0}%`;
 }
-
 const MAX_PARALLEL = 3;
 let reloadTimer;
 function pump() {
@@ -392,11 +1177,10 @@ function pump() {
         updateQueue();
         pump();
         clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(() => load().catch(() => {}), 1200);
+        reloadTimer = setTimeout(() => reloadAll().catch(() => {}), 1500);
       });
   }
 }
-
 async function uploadOne(job) {
   const s = job.li.querySelector('.s');
   const { name } = job;
@@ -416,27 +1200,26 @@ async function uploadOne(job) {
     return;
   }
   let last = 0;
-  await put(r.o, blob, mimeFor(name, blob), (p) => {
+  await putRetry(r.o, blob, mimeFor(name, blob), (p) => {
     queue.sent += p * blob.size - last;
     last = p * blob.size;
     s.textContent = `${Math.round(p * 100)} %`;
     updateQueue();
   });
   queue.sent += blob.size - last;
-  s.textContent = 'vignette…';
+  s.textContent = 'aperçu…';
   const der = await derivatives(blob, name, info.kind);
   if (der) {
     meta.exif = { ...(meta.exif || {}) };
     if (!meta.exif.width) { meta.exif.width = der.width; meta.exif.height = der.height; }
     if (der.duration) meta.duration = der.duration;
-    await Promise.all([put(r.t, der.thumb, 'image/jpeg'), put(r.p, der.preview, 'image/jpeg')]);
+    await Promise.all([putRetry(r.t, der.thumb, 'image/jpeg'), putRetry(r.p, der.preview, 'image/jpeg')]);
   }
-  await put(r.m, new Blob([JSON.stringify(meta)], { type: 'application/json' }), 'application/json');
+  await putRetry(r.m, new Blob([JSON.stringify(meta)], { type: 'application/json' }), 'application/json');
   queue.done++;
   job.li.className = 'done';
   s.textContent = 'ajouté ✓';
 }
-
 $('#queueClose').onclick = () => {
   $('#queue').hidden = true;
   if (!queue.jobs.length && !queue.running) {
@@ -444,16 +1227,11 @@ $('#queueClose').onclick = () => {
     Object.assign(queue, { done: 0, failed: 0, skipped: 0, total: 0, bytes: 0, sent: 0 });
   }
 };
-
 window.addEventListener('beforeunload', (e) => {
-  if (queue.running || queue.jobs.length) {
-    e.preventDefault();
-    e.returnValue = '';
-  }
+  if (queue.running || queue.jobs.length) { e.preventDefault(); e.returnValue = ''; }
 });
 
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-
 $('#addBtn').onclick = () => {
   if (isIOS && !store.get('photoplus.iosWarned')) {
     dialog(`
@@ -471,61 +1249,52 @@ $('#addBtn').onclick = () => {
   }
   $('#fileInput').click();
 };
-
 $('#fileInput').addEventListener('change', (e) => {
   const files = [...e.target.files];
   e.target.value = '';
   enqueue(files.map((f) => ({ blob: f, name: f.name })));
 });
 
-// Glisser-déposer (ordinateur)
 let dragDepth = 0;
 window.addEventListener('dragenter', (e) => {
-  if (state.role !== 'admin' || !e.dataTransfer?.types?.includes('Files')) return;
+  if (!isAdmin() || !e.dataTransfer?.types?.includes('Files')) return;
   dragDepth++;
   $('#drop').hidden = false;
 });
-window.addEventListener('dragleave', () => {
-  if (--dragDepth <= 0) { dragDepth = 0; $('#drop').hidden = true; }
-});
-window.addEventListener('dragover', (e) => state.role === 'admin' && e.preventDefault());
+window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('#drop').hidden = true; } });
+window.addEventListener('dragover', (e) => isAdmin() && e.preventDefault());
 window.addEventListener('drop', async (e) => {
-  if (state.role !== 'admin') return;
+  if (!isAdmin()) return;
   e.preventDefault();
   dragDepth = 0;
   $('#drop').hidden = true;
   const files = await filesFromDrop(e.dataTransfer);
-  const zips = files.filter((f) => /\.zip$/i.test(f.name) || f.name === 'memories_history.json');
-  if (zips.length) {
+  if (files.some((f) => /\.zip$/i.test(f.name) || f.name === 'memories_history.json')) {
     const { openSnapImport } = await import('./snap.js');
     openSnapImport({ dialog, enqueue, toast, files });
     return;
   }
   enqueue(files.filter((f) => !/^\./.test(f.name)).map((f) => ({ blob: f, name: f.name })));
 });
-
-/** Récupère aussi le contenu des dossiers glissés. */
 async function filesFromDrop(dt) {
   const entries = [...dt.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
   if (!entries.length) return [...dt.files];
   const out = [];
   const walk = async (entry) => {
-    if (entry.isFile) {
-      out.push(await new Promise((res, rej) => entry.file(res, rej)));
-    } else if (entry.isDirectory) {
+    if (entry.isFile) out.push(await new Promise((res, rej) => entry.file(res, rej)));
+    else if (entry.isDirectory) {
       const reader = entry.createReader();
       let batch;
       do {
         batch = await new Promise((res, rej) => reader.readEntries(res, rej));
-        for (const e of batch) await walk(e);
+        for (const en of batch) await walk(en);
       } while (batch.length);
     }
   };
-  for (const e of entries) await walk(e);
+  for (const en of entries) await walk(en);
   return out;
 }
 
-// --- Fichiers partagés depuis Android (Web Share Target) -----------------------------------
 async function takeSharedFiles() {
   if (!new URLSearchParams(location.search).has('partage')) return;
   history.replaceState(null, '', '/');
@@ -534,45 +1303,34 @@ async function takeSharedFiles() {
     req.onupgradeneeded = () => req.result.createObjectStore('files', { autoIncrement: true });
     req.onerror = () => resolve([]);
     req.onsuccess = () => {
-      const db = req.result;
-      const tx = db.transaction('files', 'readwrite');
+      const tx = req.result.transaction('files', 'readwrite');
       const st = tx.objectStore('files');
       const all = st.getAll();
-      all.onsuccess = () => {
-        st.clear();
-        resolve(all.result || []);
-      };
+      all.onsuccess = () => { st.clear(); resolve(all.result || []); };
       all.onerror = () => resolve([]);
     };
   });
-  if (files.length) {
-    enqueue(files.map((f) => ({ blob: f, name: f.name || `partage-${Date.now()}.jpg`, source: 'partage Android' })));
-  }
+  if (files.length) enqueue(files.map((f) => ({ blob: f, name: f.name || `partage-${Date.now()}.jpg`, source: 'partage Android' })));
 }
 
-// --- Réparation automatique (vignettes manquantes, dates manquantes) -----------------------
-// Les fichiers envoyés par le Raccourci iPhone arrivent sans vignette : l'appareil
-// administrateur les prépare en arrière-plan à la prochaine ouverture du site.
+// Réparation automatique (fichiers envoyés par le Raccourci iPhone : vignettes et date)
 async function fixMissing() {
   let failed;
   try { failed = new Set(JSON.parse(store.get(FAILED_STORE) || '[]')); } catch { failed = new Set(); }
-  const todo = state.items.filter((it) => !it.t && !failed.has(it.b));
+  const todo = S.items.filter((it) => !it.t && !failed.has(it.b));
   if (!todo.length) return;
   let n = 0;
   for (const it of todo) {
     n++;
-    $('#stats').textContent = `Préparation des aperçus ${n}/${todo.length}…`;
-    try {
-      await fixOne(it);
-    } catch (e) {
+    $('#subtitle').textContent = `Préparation des aperçus ${n}/${todo.length}…`;
+    try { await fixOne(it); } catch (e) {
       console.warn('Réparation impossible', it.n, e);
       failed.add(it.b);
       store.set(FAILED_STORE, JSON.stringify([...failed].slice(-2000)));
     }
   }
-  await load();
+  await reloadAll();
 }
-
 async function fixOne(it) {
   const f = await api(`/api/file?b=${encodeURIComponent(it.b)}`);
   const video = isVideoName(it.n);
@@ -595,6 +1353,7 @@ async function fixOne(it) {
     Object.assign(meta, { ...info.meta, ...meta, exif: info.meta.exif || meta.exif, gps: meta.gps || info.meta.gps });
     if (noDate || !meta.date) { meta.date = info.date; meta.dateSource = info.dateSource; }
     der = await derivatives(blob, f.name, info.kind);
+    if (der && der.duration) meta.duration = der.duration;
   }
   if (noDate && meta.date) {
     const r = await api('/api/move', { method: 'POST', body: { b, date: meta.date } });
@@ -604,70 +1363,70 @@ async function fixOne(it) {
   if (der) {
     meta.exif = { ...(meta.exif || {}) };
     if (!meta.exif.width) { meta.exif.width = der.width; meta.exif.height = der.height; }
-    await Promise.all([put(r.t, der.thumb, 'image/jpeg'), put(r.p, der.preview, 'image/jpeg')]);
+    await Promise.all([putRetry(r.t, der.thumb, 'image/jpeg'), putRetry(r.p, der.preview, 'image/jpeg')]);
   }
-  await put(r.m, new Blob([JSON.stringify(meta)], { type: 'application/json' }), 'application/json');
+  await putRetry(r.m, new Blob([JSON.stringify(meta)], { type: 'application/json' }), 'application/json');
   if (!der) throw new Error('Format non décodable par ce navigateur');
 }
 
-// --- Menus et boîtes de dialogue -------------------------------------------------------------
-export function dialog(html, onClose) {
-  const d = $('#dlg');
-  $('#dlgBody').innerHTML = html;
-  d.onclose = () => onClose && onClose(d.returnValue);
-  d.returnValue = '';
-  d.showModal();
-  return d;
-}
-
+// ---------------------------------------------------------------------------------------
+// Menu « … »
+// ---------------------------------------------------------------------------------------
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; });
 $('#menuBtn').onclick = (e) => {
   e.stopPropagation();
-  $('#menu').hidden = !$('#menu').hidden;
+  const m = $('#menu');
+  if (!m.hidden) { m.hidden = true; return; }
+  const items = [
+    ['zoomin', 'Agrandir les vignettes', '⊕'],
+    ['zoomout', 'Réduire les vignettes', '⊖'],
+    ['map', 'Carte des lieux', ''],
+    ['slideshow', 'Diaporama', '▶︎'],
+    null,
+    isAdmin() && ['snap', 'Importer mes Souvenirs Snapchat', ''],
+    isAdmin() && ['iphone', 'Envoyer depuis l’iPhone (Raccourci)', ''],
+    ['install', 'Installer l’app sur ce téléphone', ''],
+    ['link', 'Copier le lien secret', ''],
+    ['logout', 'Oublier le lien sur cet appareil', ''],
+  ].filter((x) => x !== false);
+  m.innerHTML = items.map((x) => (x ? `<button data-act="${x[0]}"><span>${x[1]}</span><span class="muted">${x[2]}</span></button>` : '<hr>')).join('');
+  m.hidden = false;
 };
-document.addEventListener('click', () => ($('#menu').hidden = true));
-
-let installPrompt = null;
-window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault();
-  installPrompt = e;
-});
-
+document.addEventListener('click', (e) => { if (!e.target.closest('#menu')) $('#menu').hidden = true; });
 $('#menu').addEventListener('click', async (e) => {
   const act = e.target.closest('button')?.dataset.act;
   if (!act) return;
-  if (act === 'snap') {
-    const { openSnapImport } = await import('./snap.js');
-    openSnapImport({ dialog, enqueue, toast });
+  $('#menu').hidden = true;
+  if (act === 'zoomin') zoomGrid(-1);
+  if (act === 'zoomout') zoomGrid(1);
+  if (act === 'map') openMapView(undefined, S.stack.length ? 'Retour' : $('#title').textContent);
+  if (act === 'slideshow') {
+    const sub = S.stack[S.stack.length - 1];
+    const src = (sub && sub.items ? sub.items() : S.items).filter((it) => !it.video && thumbUrl(it));
+    if (src.length) openViewer(src, 0, { slideshow: true });
   }
+  if (act === 'snap') { const { openSnapImport } = await import('./snap.js'); openSnapImport({ dialog, enqueue, toast }); }
   if (act === 'iphone') showIphoneHelp();
   if (act === 'install') {
-    if (installPrompt) {
-      installPrompt.prompt();
-      installPrompt = null;
-    } else {
+    if (installPrompt) { installPrompt.prompt(); installPrompt = null; } else {
       dialog(`<h2>Installer Photo +</h2>
-        <p><strong>iPhone (Safari)</strong> : bouton Partager <span aria-hidden="true">⬆︎</span> → « Sur l’écran d’accueil ».</p>
-        <p><strong>Android (Chrome)</strong> : menu ⋮ → « Installer l’application » (ou « Ajouter à l’écran d’accueil »). Une fois installée, « Photo + » apparaît dans le menu Partager de Google Photos et de la Galerie.</p>
+        <p><strong>iPhone (Safari)</strong> : bouton Partager ⬆︎ → « Sur l’écran d’accueil ». L’app s’ouvre alors en plein écran comme une vraie app.</p>
+        <p><strong>Android (Chrome)</strong> : menu ⋮ → « Installer l’application ». « Photo + » apparaît ensuite dans le menu Partager de Google Photos et de la Galerie.</p>
         <div class="row"><button class="btn primary" value="ok">OK</button></div>`);
     }
   }
   if (act === 'link') {
-    const link = `${location.origin}/#k=${encodeURIComponent(state.key)}`;
-    try {
-      await navigator.clipboard.writeText(link);
-      toast(state.role === 'admin' ? 'Lien administrateur copié : ne le partage pas.' : 'Lien copié');
-    } catch {
-      dialog(`<h2>Ton lien secret</h2><p class="copy">${link}</p><div class="row"><button class="btn primary" value="ok">OK</button></div>`);
+    const link = `${location.origin}/#k=${encodeURIComponent(S.key)}`;
+    try { await navigator.clipboard.writeText(link); toast(isAdmin() ? 'Lien administrateur copié : ne le partage pas.' : 'Lien copié'); } catch {
+      dialog(`<h2>Ton lien secret</h2><p class="copy">${esc(link)}</p><div class="row"><button class="btn primary" value="ok">OK</button></div>`);
     }
   }
-  if (act === 'logout') {
-    store.del(KEY_STORE);
-    location.reload();
-  }
+  if (act === 'logout') { store.del(KEY_STORE); location.reload(); }
 });
 
 function showIphoneHelp() {
-  const api = `${location.origin}/api/shortcut`;
+  const url = `${location.origin}/api/shortcut`;
   dialog(`
     <h2>Raccourci iPhone « Photo + »</h2>
     <p>Il apparaît dans le menu <strong>Partager</strong> de l’app Photos et envoie les fichiers d’origine, sans conversion.</p>
@@ -677,25 +1436,18 @@ function showIphoneHelp() {
       <li>Ajoute l’action <strong>Répéter avec chaque élément</strong> (entrée : <em>Entrée du raccourci</em>). Dans la boucle :</li>
       <li><strong>Obtenir les détails des images</strong> → <em>Date de la prise de vue</em> de <em>Élément répété</em>.</li>
       <li><strong>Formater la date</strong> → format <em>Personnalisé</em> : <code>yyyy-MM-dd HH:mm:ss</code>.</li>
-      <li><strong>Obtenir le nom</strong> de <em>Élément répété</em> (le nom, avec l’extension, ex. IMG_1234.HEIC).</li>
-      <li><strong>Obtenir le contenu de l’URL</strong> : URL <code>${api}</code>, méthode <em>POST</em>, en-tête <code>Authorization</code> = <code class="copy" id="authVal">Bearer ${state.key}</code>, corps <em>JSON</em> avec <code>name</code> = Nom et <code>date</code> = Date formatée.</li>
+      <li><strong>Obtenir le nom</strong> de <em>Élément répété</em> (avec l’extension, ex. IMG_1234.HEIC).</li>
+      <li><strong>Obtenir le contenu de l’URL</strong> : URL <code>${esc(url)}</code>, méthode <em>POST</em>, en-tête <code>Authorization</code> = <code class="copy">Bearer ${esc(S.key)}</code>, corps <em>JSON</em> avec <code>name</code> = Nom et <code>date</code> = Date formatée.</li>
       <li><strong>Obtenir la valeur du dictionnaire</strong> pour la clé <code>url</code>.</li>
       <li><strong>Obtenir le contenu de l’URL</strong> : URL = <em>Valeur du dictionnaire</em>, méthode <em>PUT</em>, corps <em>Fichier</em> = <em>Élément répété</em>.</li>
     </ol>
-    <p class="note">Ensuite : Photos → sélectionne des photos/vidéos → Partager → « Photo + ». Les vignettes sont préparées automatiquement à la prochaine ouverture du site. Garde ce raccourci pour toi : il contient ta clé.</p>
-    <div class="row">
-      <button class="btn" value="copy" id="copyAuth">Copier l’en-tête</button>
-      <button class="btn primary" value="ok">OK</button>
-    </div>`, (v) => {
-    if (v === 'copy') navigator.clipboard?.writeText(`Bearer ${state.key}`).then(() => toast('En-tête copié'), () => {});
+    <p class="note">Ensuite : Photos → sélectionne des photos/vidéos → Partager → « Photo + ». Les aperçus sont préparés automatiquement à la prochaine ouverture du site. Garde ce raccourci pour toi : il contient ta clé.</p>
+    <div class="row"><button class="btn" value="copy">Copier l’en-tête</button><button class="btn primary" value="ok">OK</button></div>`, (v) => {
+    if (v === 'copy') navigator.clipboard?.writeText(`Bearer ${S.key}`).then(() => toast('En-tête copié'), () => {});
   });
 }
 
-// --- Démarrage ---------------------------------------------------------------------------
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('SW', e));
-}
-window.addEventListener('hashchange', () => {
-  if (/[#&](k|cle)=/.test(location.hash)) boot();
-});
+// ---------------------------------------------------------------------------------------
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('SW', e));
+window.addEventListener('hashchange', () => { if (/[#&](k|cle)=/.test(location.hash)) boot(); });
 boot();

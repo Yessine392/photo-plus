@@ -8,6 +8,17 @@ Mon site personnel pour garder mes photos et vidéos **en qualité originale** (
 - Vignettes et aperçus JPEG créés par le navigateur (HEIC, RAW et vidéos compris) pour un affichage rapide partout.
 - Classement par **date de prise de vue** (EXIF des photos, métadonnées des vidéos, export Snapchat), lieu GPS conservé quand il existe.
 
+## Comme l'app Photos de l'iPhone
+
+- **Photothèque** : vues Années / Mois / Tout, regroupement par jour, défilement rapide, zoom de la grille (pincer, Ctrl + molette, touches + / −).
+- **Visionneuse** : glisser pour passer d'une photo à l'autre, pincer ou toucher deux fois pour zoomer (l'original est chargé quand on zoome), glisser vers le bas pour fermer, vers le haut pour les infos (date, lieu, carte, appareil, ISO, ouverture…), diaporama, vidéos.
+- **Pour toi** : « Ce jour-là », voyages, rétrospectives par année, ajouts récents.
+- **Albums** : Favoris, albums personnels, carte des lieux, albums automatiques (vidéos, selfies, captures d'écran, panoramas, RAW, Snapchat).
+- **Recherche** : lieux, mois, saisons, années, appareils, types, albums.
+- **Sélection multiple** (toucher ou glisser) : partager, télécharger les originaux, favoris, album, supprimer.
+
+Favoris et albums sont dans `state/library.json`, les noms de lieux dans `state/places.json` (écriture protégée contre les modifications simultanées).
+
 ## Comment déposer des fichiers
 
 | D'où | Comment | Qualité |

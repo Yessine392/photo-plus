@@ -1,3 +1,5 @@
 exifr 7.1.3 — MIT — https://github.com/MikeKovarik/exifr
 heic2any 0.0.4 — MIT — https://github.com/alexcorvi/heic2any (contient libheif, LGPL-3.0)
 @zip.js/zip.js 2.24.0 — BSD-3-Clause — https://github.com/gildas-lormeau/zip.js
+leaflet 1.9.4 — BSD-2-Clause — https://leafletjs.com
+leaflet.markercluster 1.5.3 — MIT — https://github.com/Leaflet/Leaflet.markercluster
