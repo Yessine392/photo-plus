@@ -1,0 +1,73 @@
+# Photo +
+
+Mon site personnel pour garder mes photos et vidéos **en qualité originale** (octet pour octet) et les consulter sur n'importe quel appareil avec un lien secret.
+
+- Stockage : **Cloudflare R2** (10 Go gratuits, pas de frais de téléchargement).
+- Site : **Vercel** (gratuit), aucune base de données.
+- Les fichiers vont **directement** du téléphone vers R2 : aucune recompression, aucune limite de taille côté Vercel (jusqu'à 5 Go par fichier).
+- Vignettes et aperçus JPEG créés par le navigateur (HEIC, RAW et vidéos compris) pour un affichage rapide partout.
+- Classement par **date de prise de vue** (EXIF des photos, métadonnées des vidéos, export Snapchat), lieu GPS conservé quand il existe.
+
+## Comment déposer des fichiers
+
+| D'où | Comment | Qualité |
+| --- | --- | --- |
+| iPhone | Raccourci « Photo + » dans Photos → Partager (menu ⋯ → *Envoyer depuis l'iPhone* sur le site) | Originaux (HEIC, ProRAW, vidéos 4K) |
+| iPhone | Bouton « Ajouter » → *Choisir un fichier* (app Fichiers) | Originaux |
+| iPhone | Bouton « Ajouter » → *Photothèque* | ⚠️ iOS convertit en JPEG et compresse les vidéos |
+| Android | Installer le site (menu ⋮ → Installer), puis Google Photos / Galerie → Partager → Photo + | Originaux |
+| Android / ordinateur | Bouton « Ajouter », ou glisser-déposer des fichiers ou dossiers | Originaux |
+| iCloud | Sur ordinateur, icloud.com/photos → sélection → Télécharger → *Originaux non modifiés*, puis glisser-déposer | Originaux |
+| Snapchat | Menu ⋯ → *Importer mes Souvenirs Snapchat*, puis choisir les fichiers `mydata~….zip` de l'export « Mes données » | Fichiers tels que fournis par Snapchat, datés à la seconde |
+
+Limites honnêtes : Apple ne propose aucune API publique pour iCloud Photos, et Snapchat aucune API pour les Souvenirs. On ne peut donc pas « connecter » ces comptes : on passe par le partage du téléphone, le Raccourci et l'export officiel Snapchat.
+
+## Organisation du bucket
+
+```
+o/<base>/<nom d'origine>   original, intact
+t/<base>.jpg               vignette ~480 px
+p/<base>.jpg               aperçu ~2048 px
+m/<base>.json              métadonnées (EXIF, lieu, source…)
+<base> = AAAAMMJJ-HHMMSS_<identifiant>   (date de prise de vue, heure locale)
+```
+
+Renvoyer deux fois le même fichier ne crée pas de doublon.
+
+## Variables d'environnement (Vercel → Settings → Environment Variables)
+
+| Nom | Valeur |
+| --- | --- |
+| `R2_ACCOUNT_ID` | Identifiant de compte Cloudflare |
+| `R2_BUCKET` | Nom du bucket, ex. `photos` |
+| `R2_ACCESS_KEY_ID` | Clé d'accès du jeton R2 |
+| `R2_SECRET_ACCESS_KEY` | Clé secrète du jeton R2 |
+| `ADMIN_KEY` | Clé du lien secret principal (voir, ajouter, supprimer) |
+| `VIEW_KEY` | Facultatif : clé d'un 2ᵉ lien en lecture seule, à partager avec des proches |
+
+Le lien secret est `https://<ton-site>.vercel.app/#k=<ADMIN_KEY>`. La clé est après le `#` : elle n'est jamais envoyée dans les journaux du serveur. Une fois ouverte, elle est mémorisée sur l'appareil.
+
+## CORS du bucket R2 (obligatoire)
+
+Cloudflare → R2 → ton bucket → Settings → CORS Policy → Add CORS policy :
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://TON-SITE.vercel.app"],
+    "AllowedMethods": ["GET", "PUT", "HEAD"],
+    "AllowedHeaders": ["*"],
+    "ExposeHeaders": ["ETag"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+## Développement local
+
+```bash
+cp .env.example .env   # puis remplir
+npm run dev            # http://localhost:3000/#k=<ADMIN_KEY>
+```
+
+Pour le dev local, ajoute `http://localhost:3000` aux `AllowedOrigins` du CORS.

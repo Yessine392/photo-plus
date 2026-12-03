@@ -1,0 +1,10 @@
+{
+  "name": "photo-plus",
+  "private": true,
+  "type": "module",
+  "description": "Mes photos et vidéos en qualité originale, stockées sur Cloudflare R2 et servies par Vercel.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "dev": "node scripts/dev-server.js"
+  }
+}
