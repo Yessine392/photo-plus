@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>Photos partagées · Photo +</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/site.css">
+  <style>
+    .tx-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; margin-bottom: 14px; }
+    .tx-head h1 { margin: 0; }
+    .tx-meta { color: var(--muted); font-size: 15px; margin-top: 4px; }
+    .tx-msg { white-space: pre-wrap; background: var(--fill); border-radius: 14px; padding: 12px 14px; margin: 12px 0 16px; }
+    .tx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 3px; border-radius: 12px; overflow: hidden; }
+    .tx-grid button { position: relative; aspect-ratio: 1; border: 0; padding: 0; background: var(--fill); overflow: hidden; }
+    .tx-grid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .tx-grid .ph { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; color: var(--muted); padding: 6px; word-break: break-all; }
+    .tx-grid .vid { position: absolute; left: 6px; bottom: 5px; color: #fff; font-size: 12px; font-weight: 700; text-shadow: 0 1px 3px #000; }
+    .tx-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .tx-bar { height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; margin-top: 10px; }
+    .tx-bar div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+    .tx-pw { display: flex; gap: 8px; margin: 18px 0; max-width: 420px; }
+    .tx-pw input { flex: 1; min-width: 0; height: 48px; border-radius: 12px; border: 0; background: var(--fill); padding: 0 14px; }
+    .center { text-align: center; padding: 18vh 0; }
+  </style>
+</head>
+<body>
+<main class="page" style="max-width:1100px">
+  <header class="brand"><a href="/offre.html"><img src="/icon.svg" width="34" height="34" alt="">Photo +</a></header>
+  <div id="box" class="center"><p class="muted">Chargement…</p></div>
+  <footer class="legal"><span>Envoyé avec Photo + · originaux intacts, sans compression</span><a href="/offre.html">Créer mon espace</a><a href="/confidentialite.html">Confidentialité</a></footer>
+</main>
+<div class="viewer" id="viewer" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+<script type="module">
+  import { createViewer } from '/viewer.js';
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+  function fmtSize(n) {
+    if (n < 1024) return `${n} o`;
+    const u = ['Ko', 'Mo', 'Go', 'To']; let i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+    return `${n.toLocaleString('fr-FR', { maximumFractionDigits: n < 10 ? 1 : 0 })} ${u[i]}`;
+  }
+  const F = {
+    long: new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+    time: new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' }),
+    dm: new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long' }),
+    date: new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }),
+  };
+  let toastTimer;
+  const toast = (m, ms = 3200) => { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), ms); };
+
+  const id = location.hash.slice(1);
+  let password = '';
+  let data = null;
+  let items = [];
+
+  async function call(action) {
+    const r = await fetch('/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, password, action }) });
+    const d = await r.json().catch(() => ({}));
+    return { status: r.status, d };
+  }
+
+  function dateOf(stamp) {
+    const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(stamp);
+    if (!m || m[1] === '0000') return null;
+    return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+  }
+
+  async function open() {
+    const { status, d } = await call('open');
+    const box = $('#box');
+    if (status === 401) {
+      box.className = 'center';
+      box.innerHTML = `<h1>${esc(d.title || 'Fichiers protégés')}</h1><p class="lead">Ce lien est protégé par un mot de passe.</p>
+        <form class="tx-pw" id="pwf" style="margin:18px auto"><input type="password" id="pw" placeholder="Mot de passe" autocomplete="off" autofocus><button class="btn primary">Ouvrir</button></form>
+        <p class="err">${d.wrong ? 'Mot de passe incorrect.' : ''}</p>`;
+      $('#pwf').onsubmit = (e) => { e.preventDefault(); password = $('#pw').value; box.innerHTML = '<p class="muted">Vérification…</p>'; open(); };
+      return;
+    }
+    if (status !== 200) {
+      box.className = 'center';
+      box.innerHTML = `<h1>${status === 410 ? 'Lien expiré' : 'Lien introuvable'}</h1><p class="lead">${esc(d.error || 'Ce lien ne fonctionne pas.')}</p><p>Demande à la personne qui te l’a envoyé d’en créer un nouveau.</p>`;
+      return;
+    }
+    data = d;
+    items = d.items.map((x, i) => ({
+      ...x, b: 'x' + i, d: dateOf(x.d), ext: (x.n.split('.').pop() || '').toLowerCase(), m: null, p: x.p ? 1 : 0, _p: x.p,
+    }));
+    const total = items.reduce((s, x) => s + x.s, 0);
+    const nv = items.filter((x) => x.video).length;
+    const exp = new Date(d.expires);
+    box.className = '';
+    box.innerHTML = `
+      <div class="tx-head">
+        <div><h1>${esc(d.title || 'Photos partagées')}</h1>
+        <div class="tx-meta">${items.length - nv} photo${items.length - nv > 1 ? 's' : ''}${nv ? `, ${nv} vidéo${nv > 1 ? 's' : ''}` : ''} · ${fmtSize(total)} · disponible jusqu’au ${F.date.format(exp)}</div></div>
+        <div class="tx-actions"><button class="btn primary" id="all">Tout télécharger</button></div>
+      </div>
+      ${d.message ? `<div class="tx-msg">${esc(d.message)}</div>` : ''}
+      <div class="tx-bar" id="bar" hidden><div></div></div><p class="muted" id="prog"></p>
+      <div class="tx-grid" id="grid">${items.map((x, i) => `<button data-i="${i}" aria-label="${esc(x.n)}">${x.t ? `<img loading="lazy" src="${x.t}" alt="">` : `<span class="ph">${esc(x.n)}</span>`}${x.video ? '<span class="vid">▶︎ vidéo</span>' : ''}</button>`).join('')}</div>
+      <p class="muted" style="font-size:14px;margin-top:14px">Les fichiers sont les originaux, octet pour octet (HEIC, RAW, vidéos 4K compris).</p>`;
+    $('#grid').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) viewer.open(items, +b.dataset.i); };
+    $('#all').onclick = downloadAll;
+  }
+
+  // ------- téléchargements -------
+  function saveUrl(url) {
+    const a = document.createElement('a');
+    a.href = url; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  async function downloadOne(it) { saveUrl(it.dl); call('download').catch(() => {}); }
+
+  let zipLib;
+  const loadZip = () => (zipLib ||= new Promise((ok, ko) => { const s = document.createElement('script'); s.src = '/vendor/zip.js'; s.onload = () => ok(window.zip); s.onerror = ko; document.head.appendChild(s); }));
+  const uniqueNames = () => { const seen = new Map(); return items.map((x) => { let n = x.n; const k = n.toLowerCase(); const c = seen.get(k) || 0; seen.set(k, c + 1); if (c) n = n.replace(/(\.[^.]*)?$/, ` (${c + 1})$1`); return n; }); };
+
+  async function downloadAll() {
+    if (items.length === 1) return downloadOne(items[0]);
+    const total = items.reduce((s, x) => s + x.s, 0);
+    const btn = $('#all');
+    const bar = $('#bar');
+    const prog = $('#prog');
+    const zipName = `${(data.title || 'photos').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60)}.zip`;
+    let writable = null;
+    if (window.showSaveFilePicker) {
+      try {
+        const h = await window.showSaveFilePicker({ suggestedName: zipName, types: [{ description: 'Archive zip', accept: { 'application/zip': ['.zip'] } }] });
+        writable = await h.createWritable();
+      } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    if (!writable && total > 1.5e9) {
+      // trop gros pour être assemblé en mémoire sur ce navigateur : fichier par fichier
+      prog.textContent = 'Téléchargement des fichiers un par un…';
+      for (const it of items) { saveUrl(it.dl); await new Promise((r) => setTimeout(r, 900)); }
+      call('download').catch(() => {});
+      return;
+    }
+    btn.disabled = true;
+    bar.hidden = false;
+    try {
+      const zip = await loadZip();
+      zip.configure({ useWebWorkers: false });
+      const writer = new zip.ZipWriter(writable || new zip.BlobWriter('application/zip'), { level: 0, bufferedWrite: false, zip64: total > 4e9 });
+      const names = uniqueNames();
+      let done = 0;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        prog.textContent = `${i + 1} / ${items.length} · ${it.n}`;
+        const r = await fetch(it.o);
+        if (!r.ok) throw new Error(`${it.n} : HTTP ${r.status}`);
+        let seen = 0;
+        const counted = r.body.pipeThrough(new TransformStream({ transform(chunk, c) { seen += chunk.length; bar.firstElementChild.style.width = `${((100 * (done + seen)) / total).toFixed(1)}%`; c.enqueue(chunk); } }));
+        await writer.add(names[i], { readable: counted }, { level: 0, lastModDate: it.d || new Date() });
+        done += it.s;
+      }
+      const out = await writer.close();
+      if (!writable) {
+        const url = URL.createObjectURL(out);
+        const a = document.createElement('a'); a.href = url; a.download = zipName; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+      bar.firstElementChild.style.width = '100%';
+      prog.textContent = `Terminé : ${items.length} fichiers, ${fmtSize(total)}.`;
+      call('download').catch(() => {});
+    } catch (e) {
+      console.error(e);
+      prog.textContent = `Le zip a échoué (${e.message}). Téléchargement fichier par fichier…`;
+      for (const it of items) { saveUrl(it.dl); await new Promise((r) => setTimeout(r, 900)); }
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  const viewer = createViewer({
+    el: $('#viewer'),
+    fileInfo: async (b) => { const it = items.find((x) => x.b === b); return { o: it.o, p: it._p, dl: it.dl, meta: null }; },
+    thumbUrl: (it) => it && it.t, isFav: () => false, isAdmin: () => false, placeOf: () => null,
+    fmtSize, F, esc, cap, toast,
+    onShare: downloadOne, onDownload: downloadOne,
+    onFav() {}, onAlbum() {}, onDelete: async () => false, onMap() {},
+  });
+  viewer.onClosed = () => {};
+
+  if (!/^[A-Za-z0-9_-]{22}$/.test(id)) $('#box').innerHTML = '<h1>Lien incomplet</h1><p class="lead">Vérifie que tu as copié le lien en entier.</p>';
+  else open();
+</script>
+</body>
+</html>

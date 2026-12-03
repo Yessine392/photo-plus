@@ -377,3 +377,14 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .usage div { height: 100%; background: var(--accent); border-radius: 5px; }
 .lock .offer { margin-top: 26px; font-size: 15px; }
 .lock .offer a { color: var(--accent); font-weight: 600; }
+
+/* ---- Liens de transfert ---- */
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--muted); margin: 10px 0; }
+.field input, .field textarea, .field select { font: inherit; color: var(--text); border: 0; border-radius: 10px; background: var(--fill); padding: 10px 12px; resize: vertical; }
+.linkrow { display: flex; gap: 8px; margin: 8px 0; }
+.linkrow input { flex: 1; min-width: 0; border: 0; border-radius: 10px; background: var(--fill); padding: 0 12px; height: 44px; font-size: 14px; color: var(--text); }
+.tr-list { max-height: 55vh; overflow: auto; }
+.tr-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.tr-item.expired { opacity: .55; }
+.tr-btns { display: flex; gap: 6px; flex: none; }
+.btn.small-txt { height: 32px; padding: 0 10px; font-size: 14px; }

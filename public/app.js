@@ -937,6 +937,7 @@ $('#selbar').addEventListener('click', async (e) => {
     if (act === 'album') await addToAlbum(bs);
     if (act === 'download') await downloadItems(items);
     if (act === 'share') await shareItems(items);
+    if (act === 'link') { await createTransfer(items); return; }
     if (act === 'delete') {
       const sub = S.stack[S.stack.length - 1];
       if (sub && sub.album) {
@@ -1069,6 +1070,65 @@ function readKeyFromUrl() {
   }
   return k || store.get(KEY_STORE);
 }
+// ---------------------------------------------------------------------------------------
+// Liens de transfert (façon SwissTransfer)
+// ---------------------------------------------------------------------------------------
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); toast('Lien copié'); } catch { prompt('Copie ce lien :', t); }
+}
+async function createTransfer(items) {
+  const total = items.reduce((s, it) => s + it.s, 0);
+  const form = await new Promise((resolve) => {
+    const d = dialog(`<h2>Envoyer par lien</h2>
+      <p class="muted">${plural(items.length, 'élément')} · ${fmtSize(total)} · originaux intacts. Le destinataire n’a besoin d’aucun compte.</p>
+      <label class="field">Titre<input type="text" id="trTitle" maxlength="80" placeholder="Ex. Vacances en Crète"></label>
+      <label class="field">Message (facultatif)<textarea id="trMsg" maxlength="1000" rows="3"></textarea></label>
+      <label class="field">Disponible pendant<select id="trDays"><option value="1">1 jour</option><option value="7" selected>7 jours</option><option value="14">14 jours</option><option value="30">30 jours</option></select></label>
+      <label class="field">Mot de passe (facultatif)<input type="text" id="trPw" maxlength="64" autocomplete="off" placeholder="Aucun"></label>
+      <div class="row"><button class="btn" value="no">Annuler</button><button class="btn primary" value="yes">Créer le lien</button></div>`,
+    (v) => resolve(v === 'yes' ? { title: d.querySelector('#trTitle').value, message: d.querySelector('#trMsg').value, days: +d.querySelector('#trDays').value, password: d.querySelector('#trPw').value } : null));
+    d.querySelector('#trTitle').focus();
+    d.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); d.close('yes'); } }));
+  });
+  if (!form) return;
+  toast('Création du lien…', 20000);
+  const r = await api('/api/share', { method: 'POST', body: { ...form, bs: items.map((it) => it.b) } });
+  $('#toast').hidden = true;
+  endSelect();
+  const d = dialog(`<h2>Lien prêt ✓</h2>
+    <div class="linkrow"><input id="trLink" readonly value="${esc(r.url)}"><button class="btn" type="button" id="trCopy">Copier</button></div>
+    <p class="muted">Valable jusqu’au ${esc(F.long.format(new Date(r.expires)))}${form.password ? ', protégé par mot de passe (envoie-le séparément)' : ''}. Tu peux le supprimer à tout moment dans ⋯ → Mes liens de transfert.</p>
+    <div class="row">${navigator.share ? '<button class="btn" type="button" id="trShare">Partager…</button>' : ''}<button class="btn primary" value="ok">OK</button></div>`);
+  d.querySelector('#trCopy').onclick = () => copyText(r.url);
+  const sh = d.querySelector('#trShare');
+  if (sh) sh.onclick = () => navigator.share({ title: form.title || 'Photos', url: r.url }).catch(() => {});
+}
+async function showTransfers() {
+  let list;
+  try { list = (await api('/api/share')).shares; } catch (e) { toast(e.message); return; }
+  const now = Date.now();
+  const row = (s) => {
+    const expired = Date.parse(s.expires) < now;
+    return `<div class="tr-item${expired ? ' expired' : ''}" data-id="${esc(s.id)}">
+      <div><b>${esc(s.title || 'Sans titre')}</b>${s.pw ? ' 🔒' : ''}<br>
+      <small class="muted">${plural(s.n, 'élément')} · ${expired ? 'expiré' : `jusqu’au ${esc(F.dm.format(new Date(s.expires)))}`} · ${plural(s.views || 0, 'visite')}, ${plural(s.downloads || 0, 'téléchargement')}</small></div>
+      <div class="tr-btns">${expired ? '' : '<button class="btn small-txt" type="button" data-a="copy">Copier</button>'}${isAdmin() ? '<button class="btn small-txt danger" type="button" data-a="del">Supprimer</button>' : ''}</div></div>`;
+  };
+  const d = dialog(`<h2>Mes liens de transfert</h2>
+    <div class="tr-list">${list.length ? list.map(row).join('') : '<p class="muted">Aucun lien pour l’instant. Sélectionne des photos puis touche l’icône 🔗.</p>'}</div>
+    <div class="row"><button class="btn primary" value="ok">Fermer</button></div>`);
+  d.querySelector('.tr-list').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-a]');
+    if (!b) return;
+    const el = b.closest('[data-id]');
+    const s = list.find((x) => x.id === el.dataset.id);
+    if (b.dataset.a === 'copy') copyText(s.url);
+    if (b.dataset.a === 'del') {
+      try { await api(`/api/share?id=${encodeURIComponent(s.id)}`, { method: 'DELETE' }); el.remove(); toast('Lien supprimé : il ne fonctionne plus.'); } catch (err) { toast(err.message); }
+    }
+  });
+}
+
 // ---------------------------------------------------------------------------------------
 // Abonnement (espaces des abonnés)
 // ---------------------------------------------------------------------------------------
@@ -1428,6 +1488,7 @@ $('#menuBtn').onclick = (e) => {
     null,
     S.account && ['account', 'Mon abonnement', S.account ? `${Math.round((100 * S.account.used) / S.account.quota)} %` : ''],
     S.account && null,
+    ['links', 'Mes liens de transfert', ''],
     isAdmin() && ['snap', 'Importer mes Souvenirs Snapchat', ''],
     isAdmin() && ['iphone', 'Envoyer depuis l’iPhone (Raccourci)', ''],
     ['install', 'Installer l’app sur ce téléphone', ''],
@@ -1453,6 +1514,7 @@ $('#menu').addEventListener('click', async (e) => {
   if (act === 'snap') { const { openSnapImport } = await import('./snap.js'); openSnapImport({ dialog, enqueue, toast }); }
   if (act === 'iphone') showIphoneHelp();
   if (act === 'account') showAccount();
+  if (act === 'links') showTransfers();
   if (act === 'install') {
     if (installPrompt) { installPrompt.prompt(); installPrompt = null; } else {
       dialog(`<h2>Installer Photo +</h2>

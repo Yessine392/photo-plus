@@ -19,6 +19,10 @@ Mon site personnel pour garder mes photos et vidéos **en qualité originale** (
 
 Favoris et albums sont dans `state/library.json`, les noms de lieux dans `state/places.json` (écriture protégée contre les modifications simultanées).
 
+## Envoyer par lien (façon SwissTransfer)
+
+Sélectionne des photos → icône 🔗 : titre, message, durée (1 à 30 jours), mot de passe facultatif. Le destinataire ouvre `/t.html#<id>` sans compte : aperçus, visionneuse, et « Tout télécharger » en un zip des originaux (écrit directement sur le disque quand le navigateur le permet). Les liens pointent vers les fichiers existants (aucune copie, aucun espace consommé) ; ⋯ → *Mes liens de transfert* affiche visites et téléchargements et permet de les supprimer. Stockage : `share/<id>.json` (+ `<espace>shares/<id>.json`).
+
 ## Comment déposer des fichiers
 
 | D'où | Comment | Qualité |
