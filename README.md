@@ -27,6 +27,20 @@ Favoris et albums sont dans `state/library.json`, les noms de lieux dans `state/
 - Liens de transfert : mot de passe haché (scrypt), blocage 15 min après 10 essais ratés. Clés d'accès invalides : réponse ralentie.
 - Abonnés : « Changer mon lien secret » invalide l'ancien partout.
 
+## Corbeille, doublons, verrou Face ID, album famille
+
+- **Supprimés récemment** : supprimer pose un marqueur `x/<base>` ; l'élément est récupérable 30 jours, puis effacé pour de bon au chargement suivant de la photothèque (`lib/trash.js`).
+- **Doublons** (Albums → Utilitaires) : même MD5 (ETag) et même taille, ou à défaut même taille et même seconde de prise de vue. « Fusionner » garde un exemplaire (favori / dans un album / premier envoyé), lui transfère favoris et albums, et met les copies à la corbeille.
+- **Verrouillage Face ID** (⋯) : passkey de l'appareil (`public/lock.js`). Avec l'extension PRF (iOS 18+, Chrome récent), le lien secret est chiffré en AES-256-GCM sur l'appareil ; sinon verrou d'écran. Reverrouillage après 3 min en arrière-plan.
+- **Album partagé en famille** : bouton dans un album ; lien en lecture seule sans date de fin, dont le contenu suit l'album (`share/<id>.json` avec `album`).
+- **Sauvegarde automatique de l'iPhone** : automatisation Raccourcis quotidienne (⋯ → Sauvegarde automatique), les fichiers déjà envoyés sont ignorés (`exists`).
+
+## Copie de secours chez un autre hébergeur
+
+`.github/workflows/backup.yml` copie chaque nuit tout le bucket R2 vers **Backblaze B2**, chiffré par rclone crypt (contenu et noms). Secrets GitHub à créer : `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `B2_KEY_ID`, `B2_APP_KEY`, `B2_BUCKET`, `BACKUP_PASSWORD`, `BACKUP_SALT`. Sur le bucket B2 (région EU), régler le cycle de vie sur « garder les versions précédentes 30 jours ».
+
+Restauration : configurer rclone avec les mêmes remotes (voir le workflow), puis `rclone copy safe: r2:<bucket>` (ou `rclone copy safe: ./dossier-local`). **Sans `BACKUP_PASSWORD` et `BACKUP_SALT`, la copie est illisible** : garde-les dans un gestionnaire de mots de passe.
+
 ## Export complet
 
 ⋯ → *Exporter toute ma photothèque* : copie des originaux octet pour octet, rangés `Photo+/AAAA/MM-mois/`, avec vérification de la taille et de l'empreinte MD5 (ETag R2) de chaque fichier, plus `Photo+ export.json` (dates, albums, favoris, GPS). Chrome/Edge sur ordinateur : écriture directe dans un dossier, reprise possible. Ailleurs : archives zip d'environ 500 Mo.

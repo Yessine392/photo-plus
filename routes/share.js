@@ -6,6 +6,8 @@ import { siteUrl } from '../lib/site.js';
 // Gestion de mes liens de transfert.
 //  GET              → { shares: [...] }
 //  POST { bs, days, password?, title?, message? } → { id, url, expires }
+//  POST { album, password?, message? } → lien « famille » d'un album, en lecture seule et sans date de fin :
+//        le contenu suit l'album (les photos ajoutées plus tard apparaissent aussi).
 //  DELETE ?id=…     → supprime le lien (les photos ne sont pas touchées)
 const MAX_ITEMS = 2000;
 
@@ -33,6 +35,21 @@ export default handler(async (req, res, role, { px }) => {
     return send(res, 200, { ok: true });
   }
   const body = await readJson(req);
+  if (body.album !== undefined) {
+    const album = String(body.album);
+    if (!/^a[a-z0-9]{1,20}$/.test(album)) return send(res, 400, { error: 'Album invalide' });
+    const lib = JSON.parse((await getText(`${px}state/library.json`).catch(() => null)) || '{}');
+    const a = (lib.albums || []).find((x) => x.id === album);
+    if (!a) return send(res, 404, { error: 'Album introuvable' });
+    const pw = String(body.password || '');
+    const id = newShareId();
+    const created = new Date().toISOString();
+    const title = String(a.name || '').slice(0, 80);
+    const share = { px, album, title, message: String(body.message || '').trim().slice(0, 1000), created, expires: null, pw: pw ? hashPassword(pw) : null, downloads: 0, views: 0 };
+    await putText(`share/${id}.json`, JSON.stringify(share), { ifNoneMatch: '*' });
+    await putText(`${px}shares/${id}.json`, JSON.stringify({ id, title, album, n: a.items.length, created, expires: null, pw: !!pw }));
+    return send(res, 200, { id, url: `${site}/t.html#${id}`, expires: null });
+  }
   const bs = [...new Set((Array.isArray(body.bs) ? body.bs : []).filter((b) => BASE_RE.test(String(b))))].slice(0, MAX_ITEMS);
   if (!bs.length) return send(res, 400, { error: 'Aucun élément sélectionné' });
   const days = Math.min(30, Math.max(1, Math.round(Number(body.days) || 7)));

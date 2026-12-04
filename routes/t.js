@@ -1,5 +1,6 @@
 import { send, readJson } from '../lib/http.js';
-import { getWithEtag, putText, listAll, makeSigner, rfc3986 } from '../lib/r2.js';
+import { getWithEtag, getText, putText, listAll, makeSigner, rfc3986 } from '../lib/r2.js';
+import { trashMap } from '../lib/trash.js';
 import { SHARE_ID_RE, checkPassword, isExpired } from '../lib/shares.js';
 
 // Page publique d'un lien de transfert (aucune clé secrète nécessaire, seulement l'identifiant du lien).
@@ -50,10 +51,20 @@ export default async function t(req, res) {
     }
     if (action === 'download') { await bump(id, 'downloads'); return send(res, 200, { ok: true }); }
 
-    const remaining = Math.floor((Date.parse(s.expires) - Date.now()) / 1000);
+    const remaining = s.expires ? Math.floor((Date.parse(s.expires) - Date.now()) / 1000) : Infinity;
     const signer = makeSigner({ expires: Math.max(60, Math.min(3 * 3600, remaining)) });
     const px = s.px || '';
-    const wanted = new Set(s.items);
+    let title = s.title || '';
+    let wanted;
+    if (s.album) {
+      // album « famille » : on lit le contenu actuel de l'album
+      const lib = JSON.parse((await getText(`${px}state/library.json`).catch(() => null)) || '{}');
+      const a = (lib.albums || []).find((x) => x.id === s.album);
+      if (!a) return send(res, 410, { error: 'Cet album n’existe plus.' });
+      title = a.name || title;
+      wanted = new Set(a.items);
+    } else wanted = new Set(s.items);
+    const trash = await trashMap(px);
     // Liste en une fois les originaux de l'espace (plus rapide que d'interroger chaque élément).
     const [originals, thumbs, previews] = await Promise.all([listAll(`${px}o/`), listAll(`${px}t/`), listAll(`${px}p/`)]);
     const hasT = new Set(thumbs.map((o) => o.key.slice(px.length + 2, -4)));
@@ -61,7 +72,7 @@ export default async function t(req, res) {
     const items = [];
     for (const o of originals) {
       const m = /^o\/([^/]+)\/(.+)$/.exec(o.key.slice(px.length));
-      if (!m || !wanted.has(m[1])) continue;
+      if (!m || !wanted.has(m[1]) || trash.has(m[1])) continue;
       const [, b, n] = m;
       items.push({
         n, s: o.size, d: b.slice(0, 15), video: isVideo(n),
@@ -73,7 +84,7 @@ export default async function t(req, res) {
     }
     items.sort((a, b) => (a.d < b.d ? -1 : 1));
     await bump(id, 'views').catch(() => {});
-    send(res, 200, { title: s.title || '', message: s.message || '', expires: s.expires, created: s.created, items });
+    send(res, 200, { title, message: s.message || '', expires: s.expires, created: s.created, album: !!s.album, items });
   } catch (e) {
     console.error(e);
     send(res, 500, { error: String(e.message || e) });

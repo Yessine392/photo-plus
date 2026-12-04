@@ -56,12 +56,12 @@ async function open() {
   }));
   const total = items.reduce((s, x) => s + x.s, 0);
   const nv = items.filter((x) => x.video).length;
-  const exp = new Date(d.expires);
+  const until = d.expires ? `disponible jusqu’au ${F.date.format(new Date(d.expires))}` : 'album partagé, mis à jour au fil des ajouts';
   box.className = '';
   box.innerHTML = `
     <div class="tx-head">
-      <div><h1>${esc(d.title || 'Photos partagées')}</h1>
-      <div class="tx-meta">${items.length - nv} photo${items.length - nv > 1 ? 's' : ''}${nv ? `, ${nv} vidéo${nv > 1 ? 's' : ''}` : ''} · ${fmtSize(total)} · disponible jusqu’au ${F.date.format(exp)}</div></div>
+      <div><h1>${esc(d.title || (d.album ? 'Album partagé' : 'Photos partagées'))}</h1>
+      <div class="tx-meta">${items.length - nv} photo${items.length - nv > 1 ? 's' : ''}${nv ? `, ${nv} vidéo${nv > 1 ? 's' : ''}` : ''} · ${fmtSize(total)} · ${until}</div></div>
       <div class="tx-actions"><button class="btn primary" id="all">Tout télécharger</button></div>
     </div>
     ${d.message ? `<div class="tx-msg">${esc(d.message)}</div>` : ''}

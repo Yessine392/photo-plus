@@ -85,6 +85,7 @@
   <nav class="selbar" id="selbar" hidden>
     <button data-sel="share" aria-label="Partager"><svg viewBox="0 0 24 24"><path d="M12 3v12M7.5 7.5L12 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
     <button data-sel="download" aria-label="Télécharger les originaux"><svg viewBox="0 0 24 24"><path d="M12 3v12M7.5 10.5L12 15l4.5-4.5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <button data-sel="restore" class="admin-only trash-only" aria-label="Récupérer" hidden><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button data-sel="link" class="admin-only" aria-label="Envoyer par lien"><svg viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L12 5.6M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
     <span class="selcount" id="selCount">Sélectionne des éléments</span>
     <button data-sel="fav" class="admin-only" aria-label="Favori"><svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
@@ -96,7 +97,11 @@
   <section class="lock" id="lock" hidden>
     <img src="/icon.svg" alt="" width="72" height="72">
     <h1>Photo +</h1>
-    <p>Ouvre ton lien secret pour voir les photos.</p>
+    <p id="lockLead">Ouvre ton lien secret pour voir les photos.</p>
+    <div class="facebox" id="faceBox" hidden>
+      <button class="btn primary" id="faceBtn" type="button"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9.5v1M15 9.5v1M12 9.5v4h-1M9.5 16a3.5 3.5 0 0 0 5 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Déverrouiller</button>
+      <button class="linkbtn" id="faceAlt" type="button">Utiliser mon lien secret à la place</button>
+    </div>
     <form id="keyForm">
       <input id="keyInput" type="password" autocomplete="off" placeholder="…ou colle le lien ou la clé ici" aria-label="Clé secrète">
       <button class="btn primary">Entrer</button>

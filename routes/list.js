@@ -1,6 +1,7 @@
 import { handler, send, BASE_RE } from '../lib/http.js';
 import { listAll, makeSigner } from '../lib/r2.js';
 import { publicAccount } from '../lib/accounts.js';
+import { trashMap, purgeExpired } from '../lib/trash.js';
 
 // Les vignettes sont signées avec une date arrondie au jour : l'URL reste identique
 // toute la journée, donc le navigateur peut les garder en cache.
@@ -9,7 +10,9 @@ const TTL = 2 * 24 * 3600;
 
 export default handler(async (req, res, role, ctx) => {
   const { px } = ctx;
-  const [originals, thumbs, previews] = await Promise.all([listAll(`${px}o/`), listAll(`${px}t/`), listAll(`${px}p/`)]);
+  const [originals, thumbs, previews, trash] = await Promise.all([listAll(`${px}o/`), listAll(`${px}t/`), listAll(`${px}p/`), trashMap(px)]);
+  // éléments restés 30 jours dans « Supprimés récemment » : effacés pour de bon
+  const purged = new Set(trash.size ? await purgeExpired(px, trash) : []);
   const hasThumb = new Set(thumbs.map((o) => o.key.slice(px.length + 2, -4)));
   const hasPreview = new Set(previews.map((o) => o.key.slice(px.length + 2, -4)));
 
@@ -24,7 +27,13 @@ export default handler(async (req, res, role, ctx) => {
     const m = /^o\/([^/]+)\/(.+)$/.exec(o.key.slice(px.length));
     if (!m || !BASE_RE.test(m[1])) continue;
     const b = m[1];
+    if (purged.has(b)) continue;
+    const x = trash.get(b);
+    if (x && role !== 'admin') continue; // la corbeille n'est visible que du propriétaire
     const item = { b, n: m[2], s: o.size, u: o.lastModified };
+    if (x) item.x = x;
+    // empreinte MD5 (ETag d'un envoi en une fois) : sert à repérer les doublons
+    if (/^[a-f0-9]{32}$/.test(o.etag || '')) item.h = o.etag.slice(0, 16);
     if (hasThumb.has(b)) {
       const url = signer.presign('GET', `${px}t/${b}.jpg`, { query: cacheQuery });
       const i = url.indexOf('X-Amz-Signature=') + 16;

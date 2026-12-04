@@ -1,5 +1,6 @@
 import { analyze, derivatives, videoFrame, isVideoName, ext, localIso } from './media.js';
 import { createViewer } from './viewer.js';
+import * as lock from './lock.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -18,7 +19,7 @@ const store = {
 // ---------------------------------------------------------------------------------------
 const S = {
   key: null, role: null, thumb: null, account: null,
-  items: [], byB: new Map(),
+  items: [], byB: new Map(), trash: [],
   meta: {},                         // index compact par base
   lib: { favorites: [], albums: [] }, libEtag: null, favs: new Set(),
   places: {}, placesEtag: null,
@@ -153,6 +154,7 @@ function enrich(it) {
 function indexItems() {
   S.byB = new Map(S.items.map((it) => [it.b, it]));
   S.items.forEach(enrich);
+  S.trash.forEach(enrich);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -292,6 +294,7 @@ function tileHtml(it) {
   if (it.video) extra += `<span class="dur">${it.m && it.m.dur ? fmtDur(it.m.dur) : '▶'}</span>`;
   if (it.raw) extra += '<span class="tag">RAW</span>';
   if (S.favs.has(it.b)) extra += HEART;
+  if (it.x) extra += `<span class="tag days">${daysLeft(it)} j</span>`;
   return `<button class="tile${S.sel.has(it.b) ? ' sel' : ''}" data-b="${it.b}" aria-label="${it.video ? 'Vidéo' : 'Photo'} ${it.d ? esc(F.long.format(it.d)) : esc(it.n)}">${
     url ? `<img loading="lazy" decoding="async" alt="" src="${url}">` : `<span class="ph">${esc(it.ext || 'fichier')}</span>`
   }${extra}<span class="chk"></span></button>`;
@@ -403,7 +406,9 @@ function renderSub() {
   showView('sub');
   const el = $('#view-sub');
   el.innerHTML = '';
-  if (sub.map) {
+  if (sub.dups) {
+    renderDups(el);
+  } else if (sub.map) {
     setTitle(sub.title, '');
     import('./map.js').then(({ openMap }) => openMap(el, { items: sub.items(), thumbUrl, openViewer, center: sub.center }));
   } else {
@@ -414,11 +419,15 @@ function renderSub() {
     head.style.padding = '12px 16px 0';
     const imgs = list.filter((it) => !it.video && thumbUrl(it));
     if (imgs.length > 1) head.insertAdjacentHTML('beforeend', '<button class="chip" data-act="slideshow">▶︎ Diaporama</button>');
-    if (sub.album && isAdmin()) head.insertAdjacentHTML('beforeend', '<button class="chip" data-act="rename">Renommer</button><button class="chip" data-act="delalbum" style="color:var(--danger)">Supprimer l’album</button>');
+    if (sub.trash && list.length) head.insertAdjacentHTML('beforeend', '<button class="chip" data-act="restoreall">Tout récupérer</button><button class="chip" data-act="purgeall" style="color:var(--danger)">Tout effacer</button>');
+    if (sub.album && isAdmin()) head.insertAdjacentHTML('beforeend', '<button class="chip primary" data-act="family">Partager en famille</button><button class="chip" data-act="rename">Renommer</button><button class="chip" data-act="delalbum" style="color:var(--danger)">Supprimer l’album</button>');
     el.appendChild(head);
     head.addEventListener('click', async (e) => {
       const act = e.target.closest('[data-act]')?.dataset.act;
       if (act === 'slideshow') openViewer(imgs, 0, { slideshow: true });
+      if (act === 'family') shareAlbumFamily(sub.album);
+      if (act === 'restoreall') restoreItems(list.map((it) => it.b)).catch((err) => toast(err.message));
+      if (act === 'purgeall' && await ask('Tout effacer définitivement ?', `${plural(list.length, 'élément sera effacé', 'éléments seront effacés')} du stockage. Cette action est irréversible.`, 'Tout effacer')) purgeItems(list.map((it) => it.b)).catch((err) => toast(err.message));
       if (act === 'rename') {
         const name = await prompt2('Renommer l’album', sub.album.name, 'Renommer');
         if (name) { await mutateLib((l) => { const a = l.albums.find((x) => x.id === sub.album.id); if (a) a.name = name; }); sub.title = name; sub.album.name = name; renderSub(); }
@@ -700,6 +709,8 @@ function renderForYou() {
 // Albums
 // ---------------------------------------------------------------------------------------
 const ICONS = {
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  dups: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
   heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
   video: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 10.5l5-3v9l-5-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
   selfie: '<svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 19a6.5 6.5 0 0 1 13 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
@@ -749,6 +760,12 @@ function renderAlbums() {
   html += S.lib.albums.map((a) => albumCard(a.id, a.name, albumItems(a))).join('');
   html += '</div>';
   html += `<div class="section-title"><h2>Lieux</h2></div><div style="padding:0 16px"><button class="card wide" data-album="__map" style="aspect-ratio:21/9">${mosaicHtml(geo)}<div class="shade"></div><div class="cap"><b>Carte</b><span>${plural(geo.length, 'élément localisé', 'éléments localisés')}${topPlaces(geo, 3).length ? ' · ' + topPlaces(geo, 3).join(', ') : ''}</span></div></button></div>`;
+  if (isAdmin()) {
+    const nd = dupGroups().reduce((n, g) => n + g.length - 1, 0);
+    html += `<div class="section-title"><h2>Utilitaires</h2></div><div class="list">
+      <button data-album="__dups"><span class="ic">${ICONS.dups}</span><span class="n">Doublons</span><span class="c">${nd.toLocaleString('fr-FR')}</span><span class="chev">›</span></button>
+      <button data-album="__trash"><span class="ic">${ICONS.trash}</span><span class="n">Supprimés récemment</span><span class="c">${S.trash.length.toLocaleString('fr-FR')}</span><span class="chev">›</span></button></div>`;
+  }
   html += '<div class="section-title"><h2>Types de médias</h2></div><div class="list">';
   for (const s of SMART) {
     const n = S.items.filter(s.f).length;
@@ -768,6 +785,8 @@ function renderAlbums() {
     if (a === '__fav') openFavorites();
     else if (a === '__recent') pushSub({ title: 'Ajoutés récemment', back: 'Albums', grid: true, items: () => [...S.items].sort((x, y) => (x.u < y.u ? 1 : -1)).slice(0, 500) });
     else if (a === '__map') openMapView();
+    else if (a === '__trash') openTrash();
+    else if (a === '__dups') openDups();
     else if (a.startsWith('__smart:')) openSmart(a.slice(8));
     else openAlbum(a);
   };
@@ -880,7 +899,9 @@ function updateSel() {
   const allFav = n && [...S.sel].every((b) => S.favs.has(b));
   const fb = $('#selbar [data-sel="fav"]');
   fb.style.color = allFav ? 'var(--heart)' : '';
-  $$('.admin-only', $('#selbar')).forEach((b) => (b.hidden = !isAdmin()));
+  const inTrash = !!S.stack[S.stack.length - 1]?.trash;
+  $$('.admin-only', $('#selbar')).forEach((b) => (b.hidden = !isAdmin() || (inTrash ? !b.matches('.trash-only,[data-sel="delete"],[data-sel="download"]') : b.matches('.trash-only'))));
+  $$('#selbar [data-sel="share"]').forEach((b) => (b.hidden = inTrash));
 }
 function toggleTile(tile, force) {
   const b = tile.dataset.b;
@@ -937,7 +958,7 @@ $('#selbar').addEventListener('click', async (e) => {
   const act = e.target.closest('[data-sel]')?.dataset.sel;
   const bs = [...S.sel];
   if (!act || !bs.length) return;
-  const items = bs.map((b) => S.byB.get(b)).filter(Boolean);
+  const items = bs.map((b) => S.byB.get(b) || S.trash.find((it) => it.b === b)).filter(Boolean);
   try {
     if (act === 'fav') await setFav(bs, !bs.every((b) => S.favs.has(b)));
     if (act === 'album') await addToAlbum(bs);
@@ -947,16 +968,22 @@ $('#selbar').addEventListener('click', async (e) => {
     if (act === 'delete') {
       const sub = S.stack[S.stack.length - 1];
       if (sub && sub.album) {
-        const choice = await new Promise((resolve) => dialog(`<h2>${plural(bs.length, 'élément')}</h2><p>Retirer de l’album « ${esc(sub.album.name)} » ou supprimer définitivement de la photothèque ?</p>
+        const choice = await new Promise((resolve) => dialog(`<h2>${plural(bs.length, 'élément')}</h2><p>Retirer de l’album « ${esc(sub.album.name)} » ou supprimer de la photothèque (récupérable ${TRASH_DAYS} jours) ?</p>
           <div class="row"><button class="btn" value="no">Annuler</button><button class="btn" value="remove">Retirer de l’album</button><button class="btn danger" value="delete">Supprimer</button></div>`, resolve));
         if (choice === 'remove') {
           await mutateLib((l) => { const a = l.albums.find((x) => x.id === sub.album.id); if (a) a.items = a.items.filter((b) => !S.sel.has(b)); });
           endSelect(); refreshAll(); return;
         }
         if (choice !== 'delete') return;
-      } else if (!await ask(`Supprimer ${plural(bs.length, 'élément')} ?`, 'Les originaux seront effacés définitivement du stockage. Cette action est irréversible.')) return;
+      } else if (sub && sub.trash) {
+        if (!await ask(`Effacer ${plural(bs.length, 'élément')} définitivement ?`, 'Les originaux seront effacés du stockage. Cette action est irréversible.')) return;
+        await purgeItems(bs);
+        endSelect();
+        return;
+      } else if (!await ask(`Supprimer ${plural(bs.length, 'élément')} ?`, `Ils iront dans « Supprimés récemment » : tu pourras les récupérer pendant ${TRASH_DAYS} jours.`)) return;
       await deleteItems(bs);
     }
+    if (act === 'restore') await restoreItems(bs);
     if (act !== 'share' && act !== 'download') endSelect();
   } catch (err) {
     toast(err.message);
@@ -1003,21 +1030,146 @@ async function shareItems(items) {
   if (!navigator.canShare({ files })) return downloadItems(items);
   try { await navigator.share({ files }); } catch (e) { if (e.name !== 'AbortError') toast(`Partage impossible : ${e.message}`); }
 }
+const TRASH_DAYS = 30;
+async function trashCall(bs, action) {
+  for (let i = 0; i < bs.length; i += 200) await api('/api/delete', { method: 'POST', body: { bs: bs.slice(i, i + 200), action } });
+}
+/** Met dans « Supprimés récemment » (récupérable pendant 30 jours). */
 async function deleteItems(bs) {
-  let n = 0;
-  toast(`Suppression…`, 30000);
-  for (const b of bs) {
-    await api('/api/delete', { method: 'POST', body: { b } });
-    n++;
-  }
+  toast('Suppression…', 30000);
+  await trashCall(bs, 'trash');
   const gone = new Set(bs);
+  const now = Date.now();
+  S.trash = [...S.items.filter((it) => gone.has(it.b)).map((it) => ({ ...it, x: now })), ...S.trash];
   S.items = S.items.filter((it) => !gone.has(it.b));
   indexItems();
+  toast(`${plural(bs.length, 'élément déplacé', 'éléments déplacés')} dans « Supprimés récemment » (${TRASH_DAYS} jours pour changer d’avis)`);
+  refreshAll();
+}
+async function restoreItems(bs) {
+  await trashCall(bs, 'restore');
+  const back = new Set(bs);
+  S.items = [...S.items, ...S.trash.filter((it) => back.has(it.b)).map(({ x, ...it }) => it)].sort(byDateDesc);
+  S.trash = S.trash.filter((it) => !back.has(it.b));
+  indexItems();
+  toast(plural(bs.length, 'élément récupéré', 'éléments récupérés'));
+  refreshAll();
+}
+/** Efface définitivement (depuis la corbeille). */
+async function purgeItems(bs) {
+  toast('Suppression définitive…', 30000);
+  await trashCall(bs, 'purge');
+  const gone = new Set(bs);
+  S.trash = S.trash.filter((it) => !gone.has(it.b));
   if (S.lib.favorites.some((b) => gone.has(b)) || S.lib.albums.some((a) => a.items.some((b) => gone.has(b)))) {
     await mutateLib((l) => { l.favorites = l.favorites.filter((b) => !gone.has(b)); l.albums.forEach((a) => (a.items = a.items.filter((b) => !gone.has(b)))); }).catch(() => {});
   }
-  toast(plural(n, 'élément supprimé', 'éléments supprimés'));
+  toast(plural(bs.length, 'élément effacé définitivement', 'éléments effacés définitivement'));
   refreshAll();
+}
+const daysLeft = (it) => Math.max(0, Math.ceil(TRASH_DAYS - (Date.now() - it.x) / 86400000));
+function openTrash() {
+  pushSub({
+    title: 'Supprimés récemment', back: 'Albums', grid: true, trash: true,
+    emptyTitle: 'Aucun élément', emptyText: `Les éléments supprimés restent ici ${TRASH_DAYS} jours avant d’être effacés définitivement.`,
+    sub: (list) => list.length ? `${plural(list.length, 'élément')} · effacés définitivement après ${TRASH_DAYS} jours` : '',
+    items: () => [...S.trash].sort(byDateDesc),
+  });
+}
+
+// ---------------------------------------------------------------------------------------
+// Doublons : même empreinte MD5 (ou, à défaut, même taille et même instant de prise de vue)
+// ---------------------------------------------------------------------------------------
+function dupGroups() {
+  const m = new Map();
+  for (const it of S.items) {
+    const k = it.h ? `h${it.h}:${it.s}` : it.b.startsWith('00000000') ? null : `s${it.s}:${it.b.slice(0, 15)}`;
+    if (!k) continue;
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(it);
+  }
+  return [...m.values()].filter((g) => g.length > 1).sort((a, b) => (a[0].b < b[0].b ? 1 : -1));
+}
+/** L'exemplaire gardé : celui qui est en favori / dans le plus d'albums, sinon le plus ancien envoyé. */
+function keeperOf(g) {
+  const score = (it) => (S.favs.has(it.b) ? 100 : 0) + S.lib.albums.filter((a) => a.items.includes(it.b)).length * 10 + (thumbUrl(it) ? 1 : 0);
+  return [...g].sort((a, b) => score(b) - score(a) || (a.u < b.u ? -1 : 1))[0];
+}
+async function mergeDups(groups) {
+  const drop = [];
+  const map = new Map(); // doublon → exemplaire gardé
+  for (const g of groups) { const k = keeperOf(g); for (const it of g) if (it !== k) { drop.push(it.b); map.set(it.b, k.b); } }
+  if (!drop.length) return;
+  // le gardé hérite des favoris et albums des copies
+  await mutateLib((l) => {
+    const fav = new Set(l.favorites);
+    for (const [d, k] of map) if (fav.has(d)) fav.add(k);
+    l.favorites = [...fav];
+    l.albums.forEach((a) => { const s = new Set(a.items); for (const [d, k] of map) if (s.has(d)) s.add(k); a.items = [...s]; });
+  });
+  await deleteItems(drop);
+}
+function openDups() {
+  pushSub({ title: 'Doublons', back: 'Albums', dups: true, items: () => dupGroups().flat() });
+}
+function renderDups(el) {
+  const groups = dupGroups();
+  const extra = groups.reduce((n, g) => n + g.length - 1, 0);
+  const waste = groups.reduce((n, g) => n + g[0].s * (g.length - 1), 0);
+  setTitle('Doublons', groups.length ? `${plural(extra, 'copie en trop', 'copies en trop')} · ${fmtSize(waste)}` : '');
+  if (!groups.length) { el.innerHTML = '<div class="empty"><h2>Aucun doublon</h2><p>Chaque photo et vidéo n’est présente qu’une fois.</p></div>'; return; }
+  const body = document.createElement('div');
+  body.innerHTML = `<p class="dup-intro muted">Fusionner garde un seul exemplaire (celui qui est en favori ou dans un album, sinon le premier envoyé) et met les copies dans « Supprimés récemment ».</p>
+    <div class="chips" style="padding:0 16px 8px"><button class="chip primary" data-act="mergeall">Tout fusionner (${extra.toLocaleString('fr-FR')})</button></div>
+    ${groups.slice(0, 300).map((g, i) => `<section class="dup-group"><div class="dup-h"><span><b>${plural(g.length, 'exemplaire')}</b> · ${fmtSize(g[0].s)}${g[0].d ? ` · ${esc(F.long.format(g[0].d))}` : ''}</span><button class="chip" data-merge="${i}">Fusionner</button></div><div class="grid">${g.map(tileHtml).join('')}</div></section>`).join('')}`;
+  body._list = groups.flat();
+  el.appendChild(body);
+  body.addEventListener('click', async (e) => {
+    const all = e.target.closest('[data-act="mergeall"]');
+    const one = e.target.closest('[data-merge]');
+    if (!all && !one) return;
+    try {
+      if (all && !await ask('Fusionner tous les doublons ?', `${plural(extra, 'copie', 'copies')} iront dans « Supprimés récemment » (récupérables ${TRASH_DAYS} jours).`, 'Fusionner', false)) return;
+      await mergeDups(all ? groups : [groups[+one.dataset.merge]]);
+    } catch (err) { toast(err.message); }
+  });
+}
+
+// ---------------------------------------------------------------------------------------
+// Album partagé en famille (lecture seule, sans date de fin)
+// ---------------------------------------------------------------------------------------
+async function shareAlbumFamily(album) {
+  let existing = null;
+  try { existing = (await api('/api/share')).shares.find((x) => x.album === album.id && !x.gone); } catch (e) { toast(e.message); return; }
+  if (existing) {
+    const d = dialog(`<h2>Album partagé en famille</h2>
+      <p>Toute personne qui a ce lien voit l’album « ${esc(album.name)} » et peut télécharger les originaux. Elle ne peut rien modifier ni supprimer. Les photos que tu ajoutes à l’album apparaissent automatiquement.</p>
+      <div class="linkrow"><input readonly value="${esc(existing.url)}"><button class="btn" type="button" id="famCopy">Copier</button></div>
+      <p class="muted" style="font-size:14px">${plural(existing.views || 0, 'visite')}, ${plural(existing.downloads || 0, 'téléchargement')}${existing.pw ? ' · protégé par mot de passe' : ''}</p>
+      <div class="row"><button class="btn danger" type="button" id="famStop">Arrêter le partage</button><button class="btn primary" value="ok">OK</button></div>`);
+    d.querySelector('#famCopy').onclick = () => copyText(existing.url);
+    d.querySelector('#famStop').onclick = async () => {
+      try { await api(`/api/share?id=${encodeURIComponent(existing.id)}`, { method: 'DELETE' }); d.close(); toast('Partage arrêté : le lien ne fonctionne plus.'); } catch (err) { toast(err.message); }
+    };
+    return;
+  }
+  const form = await new Promise((resolve) => {
+    const d = dialog(`<h2>Partager « ${esc(album.name)} » en famille</h2>
+      <p>Un lien en <b>lecture seule</b>, sans date de fin : ta famille voit l’album, les nouvelles photos que tu y ajoutes, et peut télécharger les originaux. Tu peux arrêter le partage à tout moment.</p>
+      <label class="tr-field"><span>Mot de passe (conseillé)</span><input type="text" id="famPw" maxlength="100" autocomplete="off" placeholder="Facultatif"></label>
+      <label class="tr-field"><span>Petit mot</span><textarea id="famMsg" rows="2" maxlength="1000" placeholder="Facultatif"></textarea></label>
+      <div class="row"><button class="btn" value="no">Annuler</button><button class="btn primary" value="yes">Créer le lien</button></div>`,
+    (v) => resolve(v === 'yes' ? { password: d.querySelector('#famPw').value, message: d.querySelector('#famMsg').value } : null));
+  });
+  if (!form) return;
+  try {
+    const r = await api('/api/share', { method: 'POST', body: { album: album.id, ...form } });
+    const d = dialog(`<h2>Lien famille prêt ✓</h2><p>Envoie-le à ta famille${form.password ? ' (et le mot de passe séparément)' : ''}.</p>
+      <div class="linkrow"><input readonly value="${esc(r.url)}"><button class="btn" type="button" id="famCopy">Copier</button></div>
+      <div class="row"><button class="btn primary" value="ok">OK</button></div>`);
+    d.querySelector('#famCopy').onclick = () => copyText(r.url);
+    copyText(r.url);
+  } catch (err) { toast(err.message); }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1031,7 +1183,11 @@ const viewer = createViewer({
   onShare: (it) => shareItems([it]),
   onDownload: (it) => downloadItems([it]),
   onDelete: async (it) => {
-    if (!await ask('Supprimer cet élément ?', 'L’original sera effacé définitivement du stockage.')) return false;
+    if (it.x) {
+      if (!await ask('Effacer définitivement ?', 'L’original sera effacé du stockage. Cette action est irréversible.')) return false;
+      await purgeItems([it.b]);
+      return true;
+    }
     await deleteItems([it.b]);
     return true;
   },
@@ -1052,7 +1208,8 @@ async function load() {
   S.account = data.account || null;
   showAccountBanner();
   S.thumb = data.thumb;
-  S.items = data.items;
+  S.items = data.items.filter((it) => !it.x);
+  S.trash = data.items.filter((it) => it.x);
   indexItems();
   $$('.admin-only').forEach((el) => (el.hidden = data.role !== 'admin'));
   libraryDirty = true;
@@ -1071,10 +1228,12 @@ function readKeyFromUrl() {
   const h = new URLSearchParams(location.hash.slice(1));
   const k = h.get('k') || h.get('cle');
   if (k) {
-    store.set(KEY_STORE, k);
+    // avec le verrou Face ID « chiffré », la clé n'est jamais stockée en clair
+    if (lock.mode() !== 'prf') store.set(KEY_STORE, k);
+    S.unlocked = true; // ouvrir le lien secret prouve déjà l'accès
     history.replaceState(null, '', location.pathname + location.search);
   }
-  return k || store.get(KEY_STORE);
+  return k || S.keyMem || store.get(KEY_STORE);
 }
 // ---------------------------------------------------------------------------------------
 // Liens de transfert (façon SwissTransfer)
@@ -1114,10 +1273,10 @@ async function showTransfers() {
   try { list = (await api('/api/share')).shares; } catch (e) { toast(e.message); return; }
   const now = Date.now();
   const row = (s) => {
-    const expired = Date.parse(s.expires) < now;
+    const expired = s.expires !== null && Date.parse(s.expires) < now;
     return `<div class="tr-item${expired ? ' expired' : ''}" data-id="${esc(s.id)}">
       <div><b>${esc(s.title || 'Sans titre')}</b>${s.pw ? ' 🔒' : ''}<br>
-      <small class="muted">${plural(s.n, 'élément')} · ${expired ? 'expiré' : `jusqu’au ${esc(F.dm.format(new Date(s.expires)))}`} · ${plural(s.views || 0, 'visite')}, ${plural(s.downloads || 0, 'téléchargement')}</small></div>
+      <small class="muted">${s.album ? 'Album famille · sans date de fin' : `${plural(s.n, 'élément')} · ${expired ? 'expiré' : `jusqu’au ${esc(F.dm.format(new Date(s.expires)))}`}`} · ${plural(s.views || 0, 'visite')}, ${plural(s.downloads || 0, 'téléchargement')}</small></div>
       <div class="tr-btns">${expired ? '' : '<button class="btn small-txt" type="button" data-a="copy">Copier</button>'}${isAdmin() ? '<button class="btn small-txt danger" type="button" data-a="del">Supprimer</button>' : ''}</div></div>`;
   };
   const d = dialog(`<h2>Mes liens de transfert</h2>
@@ -1165,6 +1324,9 @@ function showSecurity() {
       <li><b>Chiffré en transit</b> (HTTPS forcé) et <b>au repos</b> (chiffrement AES-256 de Cloudflare R2).</li>
       <li><b>Protection du site</b> : politique de sécurité stricte (CSP) qui bloque tout script étranger, pas d’intégration dans d’autres sites, aucun traceur ni publicité.</li>
       <li><b>Liens de transfert</b> : durée limitée, mot de passe possible, blocage après 10 essais ratés.</li>
+      <li><b>Verrouillage Face ID</b> (⋯ → Verrouillage Face ID) : sur un appareil compatible, ton lien secret y est chiffré et ne s’ouvre qu’avec ton visage ou ton empreinte.</li>
+      <li><b>Corbeille</b> : un élément supprimé reste récupérable 30 jours dans « Supprimés récemment ».</li>
+      <li><b>Copie de secours</b> : chaque nuit, une deuxième copie chiffrée est faite chez un autre hébergeur (si elle est configurée).</li>
     </ul>
     ${owner
       ? '<p class="muted">Ton lien a fuité ou un appareil a été perdu ? Change la variable <code>ADMIN_KEY</code> dans Vercel (Settings → Environment Variables) puis redéploie : l’ancien lien cesse de fonctionner partout.</p>'
@@ -1176,7 +1338,7 @@ function showSecurity() {
     try {
       const r = await api('/api/account', { method: 'POST', body: { action: 'rotate' } });
       S.key = r.key;
-      store.set(KEY_STORE, r.key);
+      if (lock.mode() === 'prf') { S.keyMem = r.key; await lock.rewrap(r.key).catch(() => { lock.disable(); store.set(KEY_STORE, r.key); }); } else store.set(KEY_STORE, r.key);
       const d2 = dialog(`<h2>Nouveau lien secret ✓</h2><p>L’ancien ne fonctionne plus. Ouvre ce nouveau lien sur tes autres appareils et garde-le précieusement.</p>
         <div class="linkrow"><input readonly value="${esc(r.link)}"><button class="btn" type="button" id="rotCopy">Copier</button></div>
         <div class="row"><button class="btn primary" value="ok">OK</button></div>`);
@@ -1203,7 +1365,75 @@ async function showAccount() {
 
 function showLock(msg = '') {
   $('#lock').hidden = false;
+  $('#faceBox').hidden = true;
+  $('#keyForm').hidden = false;
+  $('#lockLead').textContent = 'Ouvre ton lien secret pour voir les photos.';
   $('#lockErr').textContent = msg;
+}
+
+// ---------------------------------------------------------------------------------------
+// Verrouillage Face ID (passkey de l'appareil)
+// ---------------------------------------------------------------------------------------
+const RELOCK_MS = 3 * 60 * 1000;
+function showFaceLock() {
+  $('#lock').hidden = false;
+  $('#faceBox').hidden = false;
+  $('#keyForm').hidden = true;
+  $('#lockLead').textContent = 'Photo + est verrouillé sur cet appareil.';
+  $('#lockErr').textContent = '';
+}
+$('#faceBtn').onclick = async () => {
+  $('#lockErr').textContent = '';
+  try {
+    const k = await lock.unlock();
+    if (k) S.keyMem = k;
+    S.unlocked = true;
+    boot();
+  } catch (e) {
+    $('#lockErr').textContent = e.name === 'NotAllowedError' ? 'Déverrouillage annulé.' : `Déverrouillage impossible : ${e.message}`;
+  }
+};
+$('#faceAlt').onclick = () => {
+  // sans Face ID, il faut retaper / rouvrir le lien secret : on oublie tout ce qui est stocké ici
+  lock.disable();
+  store.del(KEY_STORE);
+  showLock('Le verrou Face ID est désactivé sur cet appareil. Ouvre ton lien secret.');
+};
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  const busy = !$('#queue').hidden || ($('#dlg').open && !!$('#exBar'));
+  if (lock.enabled() && S.unlocked && hiddenAt && Date.now() - hiddenAt > RELOCK_MS && !busy) location.reload();
+});
+async function showFaceLockSettings() {
+  const on = lock.enabled();
+  const ok = await lock.supported();
+  const d = dialog(`<h2>Verrouillage Face ID</h2>
+    <p>Demande Face ID (ou Touch ID, l’empreinte, le code de l’appareil) à chaque ouverture de Photo + sur <b>cet appareil</b>, et après ${RELOCK_MS / 60000} minutes en arrière-plan.</p>
+    ${on ? `<p class="muted">${lock.mode() === 'prf' ? '🔐 Ton lien secret est chiffré sur cet appareil : il est illisible sans ton visage ou ton empreinte.' : 'Verrou d’écran actif. Cet appareil ne permet pas de chiffrer le lien secret, il reste stocké sur l’appareil.'}</p>` : ''}
+    ${ok ? '' : '<p class="err">Cet appareil ou ce navigateur ne propose pas Face ID / Touch ID pour les sites web.</p>'}
+    <div class="row"><button class="btn" value="no">Fermer</button>${on ? '<button class="btn danger" type="button" id="flOff">Désactiver</button>' : ok ? '<button class="btn primary" type="button" id="flOn">Activer</button>' : ''}</div>`);
+  const onBtn = d.querySelector('#flOn');
+  if (onBtn) onBtn.onclick = async () => {
+    onBtn.disabled = true;
+    try {
+      const m = await lock.enable(S.key);
+      if (m === 'prf') { S.keyMem = S.key; store.del(KEY_STORE); }
+      S.unlocked = true;
+      d.close();
+      toast(m === 'prf' ? 'Verrou Face ID activé : ton lien secret est maintenant chiffré sur cet appareil.' : 'Verrou Face ID activé sur cet appareil.', 5000);
+    } catch (e) {
+      onBtn.disabled = false;
+      toast(e.name === 'NotAllowedError' ? 'Activation annulée.' : `Activation impossible : ${e.message}`);
+    }
+  };
+  const offBtn = d.querySelector('#flOff');
+  if (offBtn) offBtn.onclick = () => {
+    lock.disable();
+    store.set(KEY_STORE, S.key);
+    d.close();
+    toast('Verrou Face ID désactivé sur cet appareil.');
+  };
 }
 $('#keyForm').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -1212,11 +1442,14 @@ $('#keyForm').addEventListener('submit', (e) => {
   if (m) k = decodeURIComponent(m[1]);
   if (!k) return;
   store.set(KEY_STORE, k);
+  S.unlocked = true;
   boot();
 });
 
 async function boot() {
-  S.key = readKeyFromUrl();
+  const k = readKeyFromUrl();
+  if (lock.enabled() && !S.unlocked) return showFaceLock();
+  S.key = k;
   if (!S.key) return showLock();
   try {
     await load();
@@ -1229,7 +1462,7 @@ async function boot() {
       fixMissing().then(geocodeMissing);
     }
   } catch (e) {
-    if (e.status === 401) { store.del(KEY_STORE); showLock('Ce lien n’est pas (ou plus) valide.'); }
+    if (e.status === 401) { store.del(KEY_STORE); S.keyMem = null; lock.disable(); showLock('Ce lien n’est pas (ou plus) valide.'); }
     else showLock(`Impossible de charger : ${e.message}`);
   }
 }
@@ -1525,8 +1758,12 @@ $('#menuBtn').onclick = (e) => {
     ['links', 'Mes liens de transfert', ''],
     ['export', 'Exporter toute ma photothèque', '⇩'],
     ['security', 'Sécurité et confidentialité', ''],
+    ['facelock', 'Verrouillage Face ID', lock.enabled() ? 'Activé' : ''],
+    isAdmin() && ['trash', 'Supprimés récemment', S.trash.length ? String(S.trash.length) : ''],
+    isAdmin() && ['dups', 'Doublons', ''],
     isAdmin() && ['snap', 'Importer mes Souvenirs Snapchat', ''],
     isAdmin() && ['iphone', 'Envoyer depuis l’iPhone (Raccourci)', ''],
+    isAdmin() && ['autobackup', 'Sauvegarde automatique de l’iPhone', ''],
     ['install', 'Installer l’app sur ce téléphone', ''],
     ['link', 'Copier le lien secret', ''],
     ['logout', 'Oublier le lien sur cet appareil', ''],
@@ -1567,8 +1804,33 @@ $('#menu').addEventListener('click', async (e) => {
       dialog(`<h2>Ton lien secret</h2><p class="copy">${esc(link)}</p><div class="row"><button class="btn primary" value="ok">OK</button></div>`);
     }
   }
-  if (act === 'logout') { store.del(KEY_STORE); location.reload(); }
+  if (act === 'logout') { store.del(KEY_STORE); lock.disable(); location.reload(); }
+  if (act === 'facelock') showFaceLockSettings();
+  if (act === 'autobackup') showAutoBackupHelp();
+  if (act === 'trash') openTrash();
+  if (act === 'dups') openDups();
 });
+
+function showAutoBackupHelp() {
+  dialog(`
+    <h2>Sauvegarde automatique de l’iPhone</h2>
+    <p>Chaque nuit, l’iPhone envoie tout seul les photos et vidéos des derniers jours, en <strong>original</strong> (HEIC, ProRAW, vidéos 4K). Ce qui est déjà sauvegardé est ignoré.</p>
+    <p><strong>1. Le raccourci</strong> (2 minutes, une seule fois)</p>
+    <ol>
+      <li>Crée d’abord le raccourci « Photo + » (menu ⋯ → Envoyer depuis l’iPhone), avec l’étape « Si exists… ».</li>
+      <li>Dans Raccourcis, <strong>duplique-le</strong> et renomme la copie « Photo + auto ».</li>
+      <li>Au tout début de la copie, ajoute <strong>Rechercher des photos</strong> : filtre <em>Date d’ajout</em> → <em>est dans les derniers</em> → <code>3 jours</code>, sans limite.</li>
+      <li>Dans <strong>Répéter avec chaque élément</strong>, remplace l’entrée par <em>Photos</em> (le résultat de « Rechercher des photos »).</li>
+    </ol>
+    <p><strong>2. L’automatisation</strong></p>
+    <ol>
+      <li>Raccourcis → onglet <strong>Automatisation</strong> → <strong>+</strong> → <strong>Heure de la journée</strong>.</li>
+      <li>Choisis par exemple <code>3:00</code>, <strong>Tous les jours</strong>, puis coche <strong>Exécuter immédiatement</strong> (et désactive « Me notifier lors de l’exécution » si tu préfères).</li>
+      <li>Action : <strong>Exécuter le raccourci</strong> → « Photo + auto ».</li>
+    </ol>
+    <p class="note">Conseils : laisse l’iPhone en charge et en Wi-Fi la nuit. Si des photos sont encore « optimisées » dans iCloud, l’iPhone télécharge d’abord l’original, ce qui peut prendre du temps la première fois. Les aperçus sont préparés à la prochaine ouverture de Photo +.</p>
+    <div class="row"><button class="btn primary" value="ok">OK</button></div>`);
+}
 
 function showIphoneHelp() {
   const url = `${location.origin}/api/shortcut`;
@@ -1583,9 +1845,10 @@ function showIphoneHelp() {
       <li><strong>Formater la date</strong> → format <em>Personnalisé</em> : <code>yyyy-MM-dd HH:mm:ss</code>.</li>
       <li><strong>Obtenir le nom</strong> de <em>Élément répété</em> (avec l’extension, ex. IMG_1234.HEIC).</li>
       <li><strong>Obtenir le contenu de l’URL</strong> : URL <code>${esc(url)}</code>, méthode <em>POST</em>, en-tête <code>Authorization</code> = <code class="copy">Bearer ${esc(S.key)}</code>, corps <em>JSON</em> avec <code>name</code> = Nom et <code>date</code> = Date formatée.</li>
-      <li><strong>Obtenir la valeur du dictionnaire</strong> pour la clé <code>url</code>.</li>
-      <li><strong>Obtenir le contenu de l’URL</strong> : URL = <em>Valeur du dictionnaire</em>, méthode <em>PUT</em>, corps <em>Fichier</em> = <em>Élément répété</em>.</li>
+      <li><strong>Obtenir la valeur du dictionnaire</strong> pour la clé <code>exists</code>, puis <strong>Si</strong> la valeur <em>est</em> <code>0</code> (ou « Faux ») :</li>
+      <li>dans le « Si » : <strong>Obtenir la valeur du dictionnaire</strong> pour la clé <code>url</code> (du résultat de l’étape 7), puis <strong>Obtenir le contenu de l’URL</strong> : URL = <em>Valeur du dictionnaire</em>, méthode <em>PUT</em>, corps <em>Fichier</em> = <em>Élément répété</em>.</li>
     </ol>
+    <p class="note">Le « Si » évite de renvoyer un fichier déjà sauvegardé : c’est ce qui permet la <strong>sauvegarde automatique quotidienne</strong> (menu ⋯).</p>
     <p class="note">Ensuite : Photos → sélectionne des photos/vidéos → Partager → « Photo + ». Les aperçus sont préparés automatiquement à la prochaine ouverture du site. Garde ce raccourci pour toi : il contient ta clé.</p>
     <div class="row"><button class="btn" value="copy">Copier l’en-tête</button><button class="btn primary" value="ok">OK</button></div>`, (v) => {
     if (v === 'copy') navigator.clipboard?.writeText(`Bearer ${S.key}`).then(() => toast('En-tête copié'), () => {});

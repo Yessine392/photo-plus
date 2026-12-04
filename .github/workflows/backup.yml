@@ -1,0 +1,82 @@
+# Copie de secours quotidienne de tout le stockage R2 vers Backblaze B2 (un autre hébergeur),
+# CHIFFRÉE avant envoi (rclone crypt : contenu ET noms de fichiers illisibles chez Backblaze).
+#
+# À configurer une fois (dépôt GitHub → Settings → Secrets and variables → Actions) :
+#   R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET  (les mêmes valeurs que dans Vercel)
+#   B2_KEY_ID, B2_APP_KEY, B2_BUCKET                                (clé d'application Backblaze)
+#   BACKUP_PASSWORD, BACKUP_SALT                                    (deux longues phrases secrètes, à garder
+#                                                                    aussi dans un gestionnaire de mots de passe :
+#                                                                    sans elles, la copie est illisible)
+# Tant que ces secrets manquent, la tâche s'arrête proprement sans rien faire.
+name: Copie de secours
+
+on:
+  schedule:
+    - cron: '17 2 * * *' # chaque nuit, 3 h 17 (heure de Paris en hiver)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+      B2_APP_KEY: ${{ secrets.B2_APP_KEY }}
+      B2_BUCKET: ${{ secrets.B2_BUCKET }}
+      BACKUP_PASSWORD: ${{ secrets.BACKUP_PASSWORD }}
+      BACKUP_SALT: ${{ secrets.BACKUP_SALT }}
+    steps:
+      - name: Vérifier la configuration
+        id: cfg
+        run: |
+          missing=""
+          for v in R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET B2_KEY_ID B2_APP_KEY B2_BUCKET BACKUP_PASSWORD BACKUP_SALT; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice::Copie de secours non configurée (secrets manquants :$missing)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Installer rclone
+        if: steps.cfg.outputs.ready == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone && rclone version
+
+      - name: Copier (chiffré) vers Backblaze B2
+        if: steps.cfg.outputs.ready == 'true'
+        run: |
+          export RCLONE_CONFIG_R2_TYPE=s3
+          export RCLONE_CONFIG_R2_PROVIDER=Cloudflare
+          export RCLONE_CONFIG_R2_ENDPOINT="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+          export RCLONE_CONFIG_R2_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
+          export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+          export RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true
+          export RCLONE_CONFIG_B2_TYPE=b2
+          export RCLONE_CONFIG_B2_ACCOUNT="$B2_KEY_ID"
+          export RCLONE_CONFIG_B2_KEY="$B2_APP_KEY"
+          export RCLONE_CONFIG_SAFE_TYPE=crypt
+          export RCLONE_CONFIG_SAFE_REMOTE="b2:$B2_BUCKET/photo-plus"
+          export RCLONE_CONFIG_SAFE_PASSWORD="$(rclone obscure "$BACKUP_PASSWORD")"
+          export RCLONE_CONFIG_SAFE_PASSWORD2="$(rclone obscure "$BACKUP_SALT")"
+          # sync : la copie suit le stockage. Les fichiers effacés ne sont que « masqués » chez B2
+          # (règle de cycle de vie du bucket : versions anciennes gardées 30 jours).
+          # --max-delete : garde-fou si le stockage principal était vidé par erreur.
+          rclone sync "r2:$R2_BUCKET" safe: \
+            --fast-list --transfers 8 --checkers 16 \
+            --max-delete 1000 \
+            --stats 2m --stats-one-line -v
+          echo "### Copie de secours terminée" >> "$GITHUB_STEP_SUMMARY"
+          rclone size safe: --fast-list | tee -a "$GITHUB_STEP_SUMMARY"

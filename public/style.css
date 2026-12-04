@@ -568,3 +568,14 @@ dialog::backdrop { background: rgba(10, 10, 25, .35); backdrop-filter: blur(4px)
 .menu { background: var(--glass-strong) !important; max-height: calc(100vh - var(--top-h) - var(--tabbar-h) - 10px); overflow: auto; overscroll-behavior: contain; z-index: 40; }
 body:has(#menu:not([hidden])) .segmented, body:has(#menu:not([hidden])) .scrubber { opacity: 0; pointer-events: none; }
 .segmented { transition: opacity .2s; }
+
+/* ---- Corbeille, doublons, verrou Face ID ---------------------------------------- */
+.tile .tag.days { left: auto; right: 5px; background: rgba(0,0,0,.55); }
+.chip.primary { background: var(--grad, var(--accent)); color: #fff; font-weight: 600; }
+.dup-intro { padding: 12px 16px 4px; margin: 0; font-size: 14px; }
+.dup-group { margin: 10px 0 18px; }
+.dup-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 16px 8px; font-size: 14px; }
+.facebox { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 22px; }
+.facebox .btn { display: inline-flex; align-items: center; gap: 10px; height: 52px; padding: 0 28px; font-size: 17px; border-radius: 26px; }
+.linkbtn { border: 0; background: none; color: var(--accent); font-size: 15px; padding: 6px; }
+.switchrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 14px; background: var(--fill); margin: 12px 0; }
