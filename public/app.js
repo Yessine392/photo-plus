@@ -373,9 +373,13 @@ function goTab(tab) {
   if (S.tab === tab && !$(`#view-${tab}`).hidden) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
   scrollPos[S.tab] = window.scrollY;
   S.tab = tab;
-  renderTab();
-  window.scrollTo(0, scrollPos[tab] || 0);
+  const swap = () => { renderTab(); window.scrollTo(0, scrollPos[tab] || 0); };
+  if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) document.startViewTransition(swap);
+  else swap();
+  if (navigator.vibrate) navigator.vibrate(6);
 }
+// Barre du haut : fine bordure seulement quand le contenu passe dessous.
+window.addEventListener('scroll', () => { $('#top').classList.toggle('scrolled', window.scrollY > 4); }, { passive: true });
 function renderTab() {
   showView(S.tab);
   if (S.tab === 'library') renderLibrary();
@@ -1517,7 +1521,7 @@ $('#menuBtn').onclick = (e) => {
     ['slideshow', 'Diaporama', '▶︎'],
     null,
     S.account && ['account', 'Mon abonnement', S.account ? `${Math.round((100 * S.account.used) / S.account.quota)} %` : ''],
-    S.account && null,
+    S.account ? null : false,
     ['links', 'Mes liens de transfert', ''],
     ['export', 'Exporter toute ma photothèque', '⇩'],
     ['security', 'Sécurité et confidentialité', ''],

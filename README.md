@@ -19,6 +19,18 @@ Mon site personnel pour garder mes photos et vidéos **en qualité originale** (
 
 Favoris et albums sont dans `state/library.json`, les noms de lieux dans `state/places.json` (écriture protégée contre les modifications simultanées).
 
+## Sécurité
+
+- Accès uniquement par lien secret (jamais envoyé au serveur dans l'adresse : il est dans le « # »), bucket privé, liens signés courts (1 h originaux, 48 h vignettes), HTTPS forcé (HSTS), chiffrement au repos par R2.
+- En-têtes stricts (`vercel.json`) : CSP sans script en ligne ni externe, pas d'intégration dans un autre site, `nosniff`, `Permissions-Policy`, COOP/CORP.
+- Le décodeur HEIC (qui a besoin d'`eval`) tourne isolé dans `/heic.html`, avec sa propre CSP.
+- Liens de transfert : mot de passe haché (scrypt), blocage 15 min après 10 essais ratés. Clés d'accès invalides : réponse ralentie.
+- Abonnés : « Changer mon lien secret » invalide l'ancien partout.
+
+## Export complet
+
+⋯ → *Exporter toute ma photothèque* : copie des originaux octet pour octet, rangés `Photo+/AAAA/MM-mois/`, avec vérification de la taille et de l'empreinte MD5 (ETag R2) de chaque fichier, plus `Photo+ export.json` (dates, albums, favoris, GPS). Chrome/Edge sur ordinateur : écriture directe dans un dossier, reprise possible. Ailleurs : archives zip d'environ 500 Mo.
+
 ## Envoyer par lien (façon SwissTransfer)
 
 Sélectionne des photos → icône 🔗 : titre, message, durée (1 à 30 jours), mot de passe facultatif. Le destinataire ouvre `/t.html#<id>` sans compte : aperçus, visionneuse, et « Tout télécharger » en un zip des originaux (écrit directement sur le disque quand le navigateur le permet). Les liens pointent vers les fichiers existants (aucune copie, aucun espace consommé) ; ⋯ → *Mes liens de transfert* affiche visites et téléchargements et permet de les supprimer. Stockage : `share/<id>.json` (+ `<espace>shares/<id>.json`).
