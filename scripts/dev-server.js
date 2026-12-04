@@ -23,8 +23,15 @@ const TYPES = {
 const port = Number(process.env.PORT || 3000);
 const proxy = process.env.DEV_S3_PROXY;
 
+// Mêmes en-têtes de sécurité qu'en production (vercel.json), sauf la mise à niveau HTTPS impossible en local.
+const HEADER_RULES = JSON.parse(fs.readFileSync(path.join(root, 'vercel.json'), 'utf8')).headers
+  .map((r) => ({ re: new RegExp(`^${r.source}$`), headers: r.headers
+    .filter((h) => h.key !== 'Strict-Transport-Security')
+    .map((h) => [h.key, h.key === 'Content-Security-Policy' ? h.value.replace(/; upgrade-insecure-requests/, '') : h.value]) }));
+
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
+  if (!url.pathname.startsWith('/s3/')) for (const r of HEADER_RULES) if (r.re.test(url.pathname)) for (const [k, v] of r.headers) res.setHeader(k, v);
   try {
     if (proxy && url.pathname.startsWith('/s3/')) {
       const chunks = [];

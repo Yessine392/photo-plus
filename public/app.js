@@ -26,6 +26,8 @@ const S = {
   selecting: false, sel: new Set(), selScope: null,
 };
 const isAdmin = () => S.role === 'admin';
+// Apparition en fondu des vignettes une fois chargées (sans gestionnaire en ligne, interdit par la CSP).
+document.addEventListener('load', (e) => { if (e.target.tagName === 'IMG') e.target.classList.add('ok'); }, true);
 
 // ---------------------------------------------------------------------------------------
 // Utilitaires
@@ -291,7 +293,7 @@ function tileHtml(it) {
   if (it.raw) extra += '<span class="tag">RAW</span>';
   if (S.favs.has(it.b)) extra += HEART;
   return `<button class="tile${S.sel.has(it.b) ? ' sel' : ''}" data-b="${it.b}" aria-label="${it.video ? 'Vidéo' : 'Photo'} ${it.d ? esc(F.long.format(it.d)) : esc(it.n)}">${
-    url ? `<img loading="lazy" decoding="async" alt="" src="${url}" onload="this.classList.add('ok')">` : `<span class="ph">${esc(it.ext || 'fichier')}</span>`
+    url ? `<img loading="lazy" decoding="async" alt="" src="${url}">` : `<span class="ph">${esc(it.ext || 'fichier')}</span>`
   }${extra}<span class="chk"></span></button>`;
 }
 
@@ -966,7 +968,7 @@ export function fileInfo(b) {
     const p = api(`/api/file?b=${encodeURIComponent(b)}`);
     p.catch(() => fileCache.delete(b));
     fileCache.set(b, p);
-    setTimeout(() => fileCache.delete(b), 5 * 3600 * 1000);
+    setTimeout(() => fileCache.delete(b), 50 * 60 * 1000); // les liens expirent après 1 h
   }
   return fileCache.get(b);
 }
@@ -1149,6 +1151,34 @@ function showAccountBanner() {
     document.body.appendChild(b);
   }
   b.textContent = msg;
+}
+function showSecurity() {
+  const owner = !S.account;
+  const d = dialog(`<h2>Sécurité</h2>
+    <ul class="sec-list">
+      <li><b>Lien secret</b> : sans lui, rien n’est accessible. Il n’est jamais envoyé dans l’adresse au serveur ni aux sites tiers.</li>
+      <li><b>Stockage privé</b> chez Cloudflare (Europe) : aucune photo n’est publique ; chaque affichage utilise un lien signé qui expire vite (1 h pour les originaux, 48 h pour les vignettes).</li>
+      <li><b>Chiffré en transit</b> (HTTPS forcé) et <b>au repos</b> (chiffrement AES-256 de Cloudflare R2).</li>
+      <li><b>Protection du site</b> : politique de sécurité stricte (CSP) qui bloque tout script étranger, pas d’intégration dans d’autres sites, aucun traceur ni publicité.</li>
+      <li><b>Liens de transfert</b> : durée limitée, mot de passe possible, blocage après 10 essais ratés.</li>
+    </ul>
+    ${owner
+      ? '<p class="muted">Ton lien a fuité ou un appareil a été perdu ? Change la variable <code>ADMIN_KEY</code> dans Vercel (Settings → Environment Variables) puis redéploie : l’ancien lien cesse de fonctionner partout.</p>'
+      : '<p class="muted">Ton lien a fuité ou un appareil a été perdu ? Remplace-le : l’ancien cesse immédiatement de fonctionner, sur tous les appareils.</p>'}
+    <div class="row"><button class="btn" value="no">Fermer</button>${owner ? '' : '<button class="btn danger" type="button" id="rotBtn">Changer mon lien secret</button>'}</div>`);
+  const rb = d.querySelector('#rotBtn');
+  if (rb) rb.onclick = async () => {
+    rb.disabled = true;
+    try {
+      const r = await api('/api/account', { method: 'POST', body: { action: 'rotate' } });
+      S.key = r.key;
+      store.set(KEY_STORE, r.key);
+      const d2 = dialog(`<h2>Nouveau lien secret ✓</h2><p>L’ancien ne fonctionne plus. Ouvre ce nouveau lien sur tes autres appareils et garde-le précieusement.</p>
+        <div class="linkrow"><input readonly value="${esc(r.link)}"><button class="btn" type="button" id="rotCopy">Copier</button></div>
+        <div class="row"><button class="btn primary" value="ok">OK</button></div>`);
+      d2.querySelector('#rotCopy').onclick = () => copyText(r.link);
+    } catch (e) { toast(e.message); rb.disabled = false; }
+  };
 }
 async function showAccount() {
   let a = S.account;
@@ -1489,6 +1519,8 @@ $('#menuBtn').onclick = (e) => {
     S.account && ['account', 'Mon abonnement', S.account ? `${Math.round((100 * S.account.used) / S.account.quota)} %` : ''],
     S.account && null,
     ['links', 'Mes liens de transfert', ''],
+    ['export', 'Exporter toute ma photothèque', '⇩'],
+    ['security', 'Sécurité et confidentialité', ''],
     isAdmin() && ['snap', 'Importer mes Souvenirs Snapchat', ''],
     isAdmin() && ['iphone', 'Envoyer depuis l’iPhone (Raccourci)', ''],
     ['install', 'Installer l’app sur ce téléphone', ''],
@@ -1515,6 +1547,8 @@ $('#menu').addEventListener('click', async (e) => {
   if (act === 'iphone') showIphoneHelp();
   if (act === 'account') showAccount();
   if (act === 'links') showTransfers();
+  if (act === 'export') import('./export.js').then((m) => m.openExport({ api, dialog, toast, fmtSize, esc, lib: S.lib, byB: S.byB }));
+  if (act === 'security') showSecurity();
   if (act === 'install') {
     if (installPrompt) { installPrompt.prompt(); installPrompt = null; } else {
       dialog(`<h2>Installer Photo +</h2>

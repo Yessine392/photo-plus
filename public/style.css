@@ -388,3 +388,4 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .tr-item.expired { opacity: .55; }
 .tr-btns { display: flex; gap: 6px; flex: none; }
 .btn.small-txt { height: 32px; padding: 0 10px; font-size: 14px; }
+.sec-list { padding-left: 18px; margin: 6px 0 12px; display: grid; gap: 8px; font-size: 14.5px; }

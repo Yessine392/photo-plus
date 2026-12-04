@@ -23,28 +23,6 @@
   </div>
   <p class="err" id="err"></p>
 </main>
-<script type="module">
-  const $ = (s) => document.querySelector(s);
-  const id = new URLSearchParams(location.search).get('session_id');
-  async function load(tries = 0) {
-    try {
-      const r = await fetch(`/api/welcome?session_id=${encodeURIComponent(id || '')}`);
-      const d = await r.json();
-      if (r.status === 402 && tries < 10) return setTimeout(() => load(tries + 1), 2000);
-      if (!r.ok) throw new Error(d.error || r.status);
-      $('#h').textContent = 'Bienvenue !';
-      $('#ok').hidden = false;
-      $('#link').value = d.link;
-      if (d.email) $('#mail').textContent = `Les factures sont envoyées à ${d.email}.`;
-      try { localStorage.setItem('photoplus.key', d.key); } catch { /* navigation privée */ }
-      $('#copy').onclick = async () => { try { await navigator.clipboard.writeText(d.link); $('#copy').textContent = 'Copié ✓'; } catch { $('#link').select(); } };
-      $('#open').onclick = () => { location.href = d.link; };
-    } catch (e) {
-      $('#h').textContent = 'Oups';
-      $('#err').textContent = `Impossible de créer ton espace : ${e.message}. Recharge la page dans un instant.`;
-    }
-  }
-  load();
-</script>
+<script type="module" src="/js/bienvenue.js"></script>
 </body>
 </html>

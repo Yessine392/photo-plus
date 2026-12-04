@@ -4,7 +4,8 @@ import { publicAccount } from '../lib/accounts.js';
 
 // Les vignettes sont signées avec une date arrondie au jour : l'URL reste identique
 // toute la journée, donc le navigateur peut les garder en cache.
-const WEEK = 7 * 24 * 3600;
+// Lien signé à minuit (UTC) et valable 48 h : au plus 2 jours de validité si une adresse fuitait.
+const TTL = 2 * 24 * 3600;
 
 export default handler(async (req, res, role, ctx) => {
   const { px } = ctx;
@@ -14,8 +15,8 @@ export default handler(async (req, res, role, ctx) => {
 
   const day = new Date();
   day.setUTCHours(0, 0, 0, 0);
-  const signer = makeSigner({ date: day, expires: WEEK });
-  const cacheQuery = { 'response-cache-control': `private, max-age=${WEEK}, immutable` };
+  const signer = makeSigner({ date: day, expires: TTL });
+  const cacheQuery = { 'response-cache-control': `private, max-age=${24 * 3600}, immutable` };
 
   let thumb = null;
   const items = [];

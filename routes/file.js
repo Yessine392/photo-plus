@@ -1,7 +1,7 @@
 import { handler, send, BASE_RE } from '../lib/http.js';
 import { listAll, makeSigner, getText, rfc3986 } from '../lib/r2.js';
 
-// Donne les liens (valables 6 h) vers l'original, son téléchargement, l'aperçu et les métadonnées.
+// Donne les liens (valables 1 h) vers l'original, son téléchargement, l'aperçu et les métadonnées.
 export default handler(async (req, res, role, { px }) => {
   const b = new URL(req.url, 'http://x').searchParams.get('b') || '';
   if (!BASE_RE.test(b)) return send(res, 400, { error: 'Identifiant invalide' });
@@ -9,7 +9,7 @@ export default handler(async (req, res, role, { px }) => {
   if (!objs.length) return send(res, 404, { error: 'Introuvable' });
   const key = objs[0].key;
   const name = key.slice(key.lastIndexOf('/') + 1);
-  const signer = makeSigner({ expires: 6 * 3600 });
+  const signer = makeSigner({ expires: 3600 });
   let meta = null;
   try { meta = metaTxt ? JSON.parse(metaTxt) : null; } catch { /* ignoré */ }
   const dlName = (meta && meta.originalName) || name;

@@ -3,6 +3,7 @@ const ROUTES = {
   'account': () => import('../routes/account.js'),
   'checkout': () => import('../routes/checkout.js'),
   'delete': () => import('../routes/delete.js'),
+  'export': () => import('../routes/export.js'),
   'file': () => import('../routes/file.js'),
   'list': () => import('../routes/list.js'),
   'meta': () => import('../routes/meta.js'),

@@ -150,16 +150,39 @@ export async function analyze(file, name = file.name) {
 }
 
 // --- Vignettes -------------------------------------------------------------------------
+// Le décodeur HEIC (heic2any) a besoin d'« eval » : il tourne isolé dans un cadre caché (/heic.html)
+// qui a sa propre politique de sécurité, pour que le reste du site garde une CSP stricte.
 let heicLib;
 function loadHeic() {
   if (!heicLib) {
     heicLib = new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = '/vendor/heic2any.js';
-      s.onload = () => resolve(window.heic2any);
-      s.onerror = reject;
-      document.head.appendChild(s);
+      const f = document.createElement('iframe');
+      f.src = '/heic.html';
+      f.hidden = true;
+      f.setAttribute('aria-hidden', 'true');
+      f.tabIndex = -1;
+      const pending = new Map();
+      let n = 0;
+      const timer = setTimeout(() => reject(new Error('Décodeur HEIC indisponible')), 30000);
+      window.addEventListener('message', (e) => {
+        if (e.origin !== location.origin || e.source !== f.contentWindow) return;
+        if (e.data === 'ready') {
+          clearTimeout(timer);
+          resolve(({ blob, toType = 'image/jpeg', quality = 0.9 }) => new Promise((ok, ko) => {
+            const id = ++n;
+            pending.set(id, { ok, ko });
+            f.contentWindow.postMessage({ id, blob, toType, quality }, location.origin);
+          }));
+          return;
+        }
+        const p = e.data && pending.get(e.data.id);
+        if (!p) return;
+        pending.delete(e.data.id);
+        if (e.data.error) p.ko(new Error(e.data.error)); else p.ok(e.data.blob);
+      });
+      document.body.appendChild(f);
     });
+    heicLib.catch(() => { heicLib = null; });
   }
   return heicLib;
 }

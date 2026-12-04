@@ -19,6 +19,18 @@ async function bump(id, field) {
   }
 }
 
+/** 10 mauvais mots de passe → lien bloqué 15 minutes. */
+async function failedAttempt(id) {
+  for (let i = 0; i < 3; i++) {
+    const r = await getWithEtag(`share/${id}.json`);
+    if (!r) return;
+    const s = JSON.parse(r.text);
+    s.fails = (s.fails || 0) + 1;
+    if (s.fails >= 10) { s.fails = 0; s.lockUntil = new Date(Date.now() + 15 * 60000).toISOString(); }
+    try { await putText(`share/${id}.json`, JSON.stringify(s), { ifMatch: r.etag }); return; } catch (e) { if (e.status !== 412) return; }
+  }
+}
+
 export default async function t(req, res) {
   try {
     if (req.method !== 'POST') return send(res, 405, { error: 'Méthode non autorisée' });
@@ -28,14 +40,18 @@ export default async function t(req, res) {
     if (!r) return send(res, 404, { error: 'Ce lien n’existe pas ou a été supprimé.' });
     const s = JSON.parse(r.text);
     if (isExpired(s)) return send(res, 410, { error: 'Ce lien a expiré.' });
+    if (s.pw && s.lockUntil && Date.parse(s.lockUntil) > Date.now()) {
+      return send(res, 429, { error: 'Trop d’essais de mot de passe. Réessaie dans un quart d’heure.' });
+    }
     if (!checkPassword(password, s.pw)) {
-      await new Promise((ok) => setTimeout(ok, 400)); // freine les essais en rafale
+      await new Promise((ok) => setTimeout(ok, 600)); // freine les essais en rafale
+      if (password) await failedAttempt(id).catch(() => {});
       return send(res, 401, { needPassword: true, wrong: !!password, title: s.title || '' });
     }
     if (action === 'download') { await bump(id, 'downloads'); return send(res, 200, { ok: true }); }
 
     const remaining = Math.floor((Date.parse(s.expires) - Date.now()) / 1000);
-    const signer = makeSigner({ expires: Math.max(60, Math.min(6 * 3600, remaining)) });
+    const signer = makeSigner({ expires: Math.max(60, Math.min(3 * 3600, remaining)) });
     const px = s.px || '';
     const wanted = new Set(s.items);
     // Liste en une fois les originaux de l'espace (plus rapide que d'interroger chaque élément).

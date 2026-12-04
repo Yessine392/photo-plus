@@ -23,6 +23,7 @@ export default async function welcome(req, res) {
     const s = await stripe('GET', `checkout/sessions/${id}`);
     if (s.status !== 'complete') return send(res, 402, { error: 'Le paiement n’est pas (encore) finalisé.' });
     const key = await provisionFromSession(s);
+    if (!key) return send(res, 410, { error: 'Ce lien secret a été remplacé depuis. Utilise ton nouveau lien.' });
     const link = `${siteUrl(req)}/#k=${key}`;
     send(res, 200, { key, link, email: (s.customer_details && s.customer_details.email) || null });
   } catch (e) {
