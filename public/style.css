@@ -579,3 +579,21 @@ body:has(#menu:not([hidden])) .segmented, body:has(#menu:not([hidden])) .scrubbe
 .facebox .btn { display: inline-flex; align-items: center; gap: 10px; height: 52px; padding: 0 28px; font-size: 17px; border-radius: 26px; }
 .linkbtn { border: 0; background: none; color: var(--accent); font-size: 15px; padding: 6px; }
 .switchrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 14px; background: var(--fill); margin: 12px 0; }
+
+/* Commentaires sur les photos */
+.tile .cm { position: absolute; right: 5px; top: 5px; width: 15px; height: 15px; color: #fff; filter: drop-shadow(0 0 2px rgba(0,0,0,.6)); }
+body.selecting .tile .cm { display: none; }
+.v-cm { position: relative; }
+.v-cm i { position: absolute; top: 4px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: #fff; font: 600 10.5px/16px system-ui, sans-serif; font-style: normal; text-align: center; }
+.v-cm i:empty { display: none; }
+.v-cmts { margin: 12px 0 4px; }
+.v-cmts h4 { margin: 0 0 8px; font-size: 15px; }
+.v-cmts h4 small { color: var(--muted); font-weight: 500; margin-left: 4px; }
+.v-cmts .cmt { background: var(--fill); border-radius: 16px; padding: 9px 13px; margin: 6px 0; }
+.v-cmts .cmt-t { white-space: pre-wrap; word-break: break-word; font-size: 15px; line-height: 1.4; }
+.v-cmts .cmt-m { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+.v-cmts .cmt-m button { margin-left: auto; border: 0; background: none; color: var(--danger); font-size: 12.5px; padding: 2px 0; cursor: pointer; }
+.v-cmts .cmt-empty { color: var(--muted); font-size: 14px; margin: 4px 0 8px; }
+.v-cmts .cmt-new { display: flex; gap: 8px; align-items: flex-end; margin-top: 8px; }
+.v-cmts .cmt-new textarea { flex: 1; min-height: 42px; max-height: 140px; resize: vertical; border-radius: 14px; border: 1px solid var(--fill-2); background: var(--card); color: var(--text); padding: 10px 12px; font: inherit; font-size: 16px; }
+.v-cmts .cmt-new .btn { flex: none; }

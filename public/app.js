@@ -7,6 +7,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const KEY_STORE = 'photoplus.key';
 const FAILED_STORE = 'photoplus.thumbFailed';
 const COLS_STORE = 'photoplus.cols';
+const NAME_STORE = 'photoplus.name';
 
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
@@ -23,6 +24,7 @@ const S = {
   meta: {},                         // index compact par base
   lib: { favorites: [], albums: [] }, libEtag: null, favs: new Set(),
   places: {}, placesEtag: null,
+  comments: {},                     // commentaires par base (state/comments.json)
   tab: 'library', seg: 'all', stack: [],
   selecting: false, sel: new Set(), selScope: null,
 };
@@ -193,6 +195,43 @@ export async function setFav(bs, on) {
   });
   refreshAll();
 }
+
+// ---------------------------------------------------------------------------------------
+// Commentaires (fichier partagé state/comments.json, écrit par le serveur)
+// ---------------------------------------------------------------------------------------
+async function loadComments() {
+  const r = await api('/api/comments');
+  S.comments = r.data || {};
+  S._stv = (S._stv || 0) + 1;
+}
+export const commentsOf = (b) => S.comments[b] || [];
+function setComments(b, list) {
+  if (list && list.length) S.comments[b] = list; else delete S.comments[b];
+  S._stv = (S._stv || 0) + 1;
+  const it = S.byB.get(b);
+  if (it) $$(`.tile[data-b="${b}"]`).forEach((t) => { t.outerHTML = tileHtml(it); });
+}
+async function addComment(b, text) {
+  let by = '';
+  if (!isAdmin()) {
+    by = store.get(NAME_STORE) || '';
+    if (!by) {
+      by = await prompt2('Ton prénom ?', '', 'Continuer');
+      if (!by) return null;
+      store.set(NAME_STORE, by);
+    }
+  }
+  const r = await api('/api/comments', { method: 'POST', body: { b, text, by } });
+  setComments(b, r.list);
+  return r.comment;
+}
+async function delComment(b, id) {
+  if (!await ask('Supprimer ce commentaire ?', 'Il sera effacé pour tout le monde.')) return false;
+  const r = await api('/api/comments', { method: 'DELETE', body: { b, id } });
+  setComments(b, r.list);
+  return true;
+}
+
 function albumItems(a) {
   return a.items.map((b) => S.byB.get(b)).filter(Boolean).sort(byDateDesc);
 }
@@ -288,12 +327,14 @@ async function savePlaces() {
 const byDateDesc = (a, b) => (a.b < b.b ? 1 : -1);
 const HEART = '<svg class="fav" viewBox="0 0 24 24"><path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z" fill="currentColor"/></svg>';
 
+const BUBBLE = '<svg class="cm" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" fill="currentColor"/></svg>';
 function tileHtml(it) {
   const url = thumbUrl(it);
   let extra = '';
   if (it.video) extra += `<span class="dur">${it.m && it.m.dur ? fmtDur(it.m.dur) : '▶'}</span>`;
   if (it.raw) extra += '<span class="tag">RAW</span>';
   if (S.favs.has(it.b)) extra += HEART;
+  if (S.comments[it.b] && !it.x) extra += BUBBLE;
   if (it.x) extra += `<span class="tag days">${daysLeft(it)} j</span>`;
   return `<button class="tile${S.sel.has(it.b) ? ' sel' : ''}" data-b="${it.b}" aria-label="${it.video ? 'Vidéo' : 'Photo'} ${it.d ? esc(F.long.format(it.d)) : esc(it.n)}">${
     url ? `<img loading="lazy" decoding="async" alt="" src="${url}">` : `<span class="ph">${esc(it.ext || 'fichier')}</span>`
@@ -717,6 +758,7 @@ const ICONS = {
   shot: '<svg viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10.5 5h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   raw: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><text x="12" y="15" text-anchor="middle" font-size="6.5" font-weight="800" fill="currentColor" font-family="sans-serif">RAW</text></svg>',
   snap: '<svg viewBox="0 0 24 24"><path d="M12 3.5c3 0 5 2.2 5 5v2.2l1.6-.5c.6.6 0 1.3-1.3 1.8.6 1.7 1.8 3 3.2 3.4-.3.8-1.4 1-2.4 1.1l-.4 1.3c-1.3-.2-2.5.1-3.4.9-.8.6-1.5.8-2.3.8s-1.5-.2-2.3-.8c-.9-.8-2.1-1.1-3.4-.9l-.4-1.3c-1-.1-2.1-.3-2.4-1.1 1.4-.4 2.6-1.7 3.2-3.4-1.3-.5-1.9-1.2-1.3-1.8l1.6.5V8.5c0-2.8 2-5 5-5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+  comment: '<svg viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
   pano: '<svg viewBox="0 0 24 24"><path d="M3 7c6 2 12 2 18 0v10c-6-2-12-2-18 0z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
   map: '<svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="10" r="2.3" fill="currentColor"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
@@ -729,6 +771,7 @@ const SMART = [
   { id: 'pano', name: 'Panoramas', icon: 'pano', f: (it) => it.pano },
   { id: 'raw', name: 'RAW', icon: 'raw', f: (it) => it.raw },
   { id: 'snap', name: 'Snapchat', icon: 'snap', f: (it) => it.snap },
+  { id: 'comments', name: 'Avec commentaires', icon: 'comment', f: (it) => !!S.comments[it.b] },
 ];
 function openSmart(id) {
   const s = SMART.find((x) => x.id === id);
@@ -815,6 +858,8 @@ function searchText(it) {
   if (it.snap) parts.push('snapchat snap');
   if (it.pano) parts.push('panorama');
   for (const a of S.lib.albums) if (a.items.includes(it.b)) parts.push(a.name);
+  const cs = S.comments[it.b];
+  if (cs) { parts.push('commentaire commentaires'); for (const c of cs) parts.push(c.t, c.by); }
   it._st = norm(parts.filter(Boolean).join(' '));
   it._stv = S._stv;
   return it._st;
@@ -1192,6 +1237,9 @@ const viewer = createViewer({
     return true;
   },
   onMap: (it) => { viewer.close(); openMapView(it.m && it.m.g, 'Retour'); },
+  commentsOf,
+  onComment: (it, text) => addComment(it.b, text),
+  onDelComment: (it, id) => delComment(it.b, id),
 });
 export function openViewer(list, i, opts = {}) {
   history.pushState({ viewer: true }, '');
@@ -1455,7 +1503,7 @@ async function boot() {
     await load();
     $('#lock').hidden = true;
     renderTab();
-    await Promise.all([loadLib().catch(() => {}), loadPlaces().catch(() => {}), loadMeta()]);
+    await Promise.all([loadLib().catch(() => {}), loadPlaces().catch(() => {}), loadComments().catch(() => {}), loadMeta()]);
     refreshAll();
     if (isAdmin()) {
       await takeSharedFiles();
@@ -1468,6 +1516,7 @@ async function boot() {
 }
 async function reloadAll() {
   await load();
+  await loadComments().catch(() => {});
   await loadMeta();
   refreshAll();
   geocodeMissing();

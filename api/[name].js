@@ -2,6 +2,7 @@
 const ROUTES = {
   'account': () => import('../routes/account.js'),
   'checkout': () => import('../routes/checkout.js'),
+  'comments': () => import('../routes/comments.js'),
   'delete': () => import('../routes/delete.js'),
   'export': () => import('../routes/export.js'),
   'file': () => import('../routes/file.js'),

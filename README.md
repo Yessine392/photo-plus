@@ -15,9 +15,10 @@ Mon site personnel pour garder mes photos et vidéos **en qualité originale** (
 - **Pour toi** : « Ce jour-là », voyages, rétrospectives par année, ajouts récents.
 - **Albums** : Favoris, albums personnels, carte des lieux, albums automatiques (vidéos, selfies, captures d'écran, panoramas, RAW, Snapchat).
 - **Recherche** : lieux, mois, saisons, années, appareils, types, albums.
+- **Commentaires** sur chaque photo (bouton bulle dans la visionneuse, ou touche `c`) : visibles sur tous les appareils, recherchables, album automatique « Avec commentaires ». Avec le lien consultation (`VIEW_KEY`), on peut commenter en donnant son prénom ; seul le propriétaire peut supprimer un commentaire.
 - **Sélection multiple** (toucher ou glisser) : partager, télécharger les originaux, favoris, album, supprimer.
 
-Favoris et albums sont dans `state/library.json`, les noms de lieux dans `state/places.json` (écriture protégée contre les modifications simultanées).
+Favoris et albums sont dans `state/library.json`, les commentaires dans `state/comments.json` (écrit uniquement par le serveur, route `/api/comments`), les noms de lieux dans `state/places.json` (écriture protégée contre les modifications simultanées).
 
 ## Sécurité
 
