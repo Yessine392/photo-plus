@@ -15,7 +15,7 @@ export async function openUsage({ api, dialog, toast, fmtSize, esc, account }) {
     { k: 'derived', label: 'Aperçus et vignettes', v: c.derived },
     { k: 'other', label: c.trash ? `Corbeille et divers (${fmtSize(c.trash)} en corbeille)` : 'Divers', v: other },
   ];
-  if (c.subscribers) parts.push({ k: 'subs', label: `Abonnés (${c.nSubscribers})`, v: c.subscribers });
+  if (c.subscribers) parts.push({ k: 'subs', label: `Amis et abonnés (${c.nSubscribers})`, v: c.subscribers });
   const total = u.total || 1;
   const eur = (n) => n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const maxM = Math.max(1, ...u.months.map((m) => m.bytes));

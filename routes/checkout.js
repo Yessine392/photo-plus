@@ -1,9 +1,10 @@
-import { send, readJson } from '../lib/http.js';
+import { send, readJson, authOf } from '../lib/http.js';
 import { stripe, stripeReady, testMode } from '../lib/stripe.js';
-import { newUid } from '../lib/accounts.js';
+import { newUid, isFree } from '../lib/accounts.js';
 import { siteUrl } from '../lib/site.js';
 
 // GET  → formules disponibles.   POST { plan: 'month' | 'year', accept: true } → { url } (page de paiement Stripe)
+// Un ami qui a un espace gratuit envoie son lien secret (Authorization) : on agrandit SON espace (mêmes photos, même lien).
 const PLANS = () => ({
   month: process.env.STRIPE_PRICE_MONTH,
   year: process.env.STRIPE_PRICE_YEAR,
@@ -22,7 +23,11 @@ export default async function checkout(req, res) {
     if (!plans[plan]) return send(res, 400, { error: 'Formule indisponible' });
     if (body.accept !== true) return send(res, 400, { error: 'Merci d’accepter les conditions générales.' });
     const site = siteUrl(req);
-    const uid = newUid();
+    const me = req.headers.authorization ? await authOf(req) : null;
+    if (me && !me.acct) return send(res, 400, { error: 'Le propriétaire du site n’a pas besoin d’abonnement.' });
+    if (me && !isFree(me.acct)) return send(res, 400, { error: 'Tu as déjà un abonnement.' });
+    const upgrade = !!me;
+    const uid = upgrade ? me.acct.uid : newUid();
     const accepted = new Date().toISOString();
     const session = await stripe('POST', 'checkout/sessions', {
       mode: 'subscription',
@@ -33,8 +38,8 @@ export default async function checkout(req, res) {
       allow_promotion_codes: 'true',
       billing_address_collection: 'auto',
       client_reference_id: uid,
-      metadata: { uid, plan, cgv_acceptees: accepted },
-      subscription_data: { metadata: { uid, plan } },
+      metadata: { uid, plan, cgv_acceptees: accepted, ...(upgrade ? { upgrade: '1' } : {}) },
+      subscription_data: { metadata: { uid, plan, ...(upgrade ? { upgrade: '1' } : {}) } },
     });
     send(res, 200, { url: session.url });
   } catch (e) {

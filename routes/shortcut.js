@@ -1,6 +1,6 @@
 import { handler, send, readJson, safeName, BASE_RE, stamp, stableId } from '../lib/http.js';
 import { makeSigner, head } from '../lib/r2.js';
-import { QUOTA, usedBytes } from '../lib/accounts.js';
+import { checkRoom } from '../lib/accounts.js';
 
 /**
  * Point d'entrée simplifié pour le Raccourci iOS.
@@ -9,7 +9,10 @@ import { QUOTA, usedBytes } from '../lib/accounts.js';
  */
 export default handler(async (req, res, role, { px, acct }) => {
   const body = await readJson(req);
-  if (acct && (await usedBytes(px)) >= (acct.quota || QUOTA)) return send(res, 413, { error: 'Espace plein' });
+  if (acct) {
+    const full = await checkRoom(acct, px, Number(body.size) || 0);
+    if (full) return send(res, 413, full);
+  }
   const name = safeName(body.name);
   const st = stamp(body.date);
   const b = `${st}_${stableId(name, st)}`;

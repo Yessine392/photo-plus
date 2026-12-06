@@ -5,6 +5,7 @@ const ROUTES = {
   'comments': () => import('../routes/comments.js'),
   'delete': () => import('../routes/delete.js'),
   'export': () => import('../routes/export.js'),
+  'friends': () => import('../routes/friends.js'),
   'file': () => import('../routes/file.js'),
   'list': () => import('../routes/list.js'),
   'meta': () => import('../routes/meta.js'),
