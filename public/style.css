@@ -695,3 +695,8 @@ html.editing { overflow: hidden; }
 .up-box .plan[aria-checked=true] { border-color: var(--accent); }
 .up-box .plan .price { font-weight: 700; }
 .up-box .consent { display: flex; gap: 8px; font-size: 13px; color: var(--muted); align-items: flex-start; }
+.b2-steps { padding-left: 20px; margin: 8px 0; font-size: 14px; line-height: 1.45; }
+.b2-steps li { margin: 4px 0; }
+.b2-steps a { color: var(--accent); }
+details.up-box summary { cursor: pointer; }
+details.up-box[open] summary { margin-bottom: 8px; }

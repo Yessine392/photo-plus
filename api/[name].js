@@ -14,6 +14,7 @@ const ROUTES = {
   'push': () => import('../routes/push.js'),
   'shortcut': () => import('../routes/shortcut.js'),
   'state': () => import('../routes/state.js'),
+  'storage': () => import('../routes/storage.js'),
   'stripe-webhook': () => import('../routes/stripe-webhook.js'),
   't': () => import('../routes/t.js'),
   'upload': () => import('../routes/upload.js'),

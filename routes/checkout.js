@@ -26,6 +26,7 @@ export default async function checkout(req, res) {
     const me = req.headers.authorization ? await authOf(req) : null;
     if (me && !me.acct) return send(res, 400, { error: 'Le propriétaire du site n’a pas besoin d’abonnement.' });
     if (me && !isFree(me.acct)) return send(res, 400, { error: 'Tu as déjà un abonnement.' });
+    if (me && me.acct.storage) return send(res, 400, { error: 'Tes photos sont dans ton propre stockage Backblaze : pour plus de place, augmente-le directement chez Backblaze.' });
     const upgrade = !!me;
     const uid = upgrade ? me.acct.uid : newUid();
     const accepted = new Date().toISOString();

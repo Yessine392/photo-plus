@@ -1,5 +1,5 @@
 import { handler, send, readJson, BASE_RE } from '../lib/http.js';
-import { putText, getText, listAll, del, head } from '../lib/r2.js';
+import { putText, getText, listAll, del, head, main } from '../lib/r2.js';
 import { newShareId, hashPassword, SHARE_ID_RE } from '../lib/shares.js';
 import { siteUrl } from '../lib/site.js';
 
@@ -11,7 +11,7 @@ import { siteUrl } from '../lib/site.js';
 //  DELETE ?id=…     → supprime le lien (les photos ne sont pas touchées)
 const MAX_ITEMS = 2000;
 
-export default handler(async (req, res, role, { px }) => {
+export default handler(async (req, res, role, { px, acct }) => {
   const site = siteUrl(req);
   if (req.method === 'GET') {
     const objs = await listAll(`${px}shares/`);
@@ -20,7 +20,7 @@ export default handler(async (req, res, role, { px }) => {
     }))).filter(Boolean);
     // compteurs à jour
     await Promise.all(shares.map(async (s) => {
-      try { const full = JSON.parse(await getText(`share/${s.id}.json`)); s.downloads = full.downloads || 0; s.views = full.views || 0; } catch { s.gone = true; }
+      try { const full = JSON.parse(await main.getText(`share/${s.id}.json`)); s.downloads = full.downloads || 0; s.views = full.views || 0; } catch { s.gone = true; }
       s.url = `${site}/t.html#${s.id}`;
     }));
     shares.sort((a, b) => (a.created < b.created ? 1 : -1));
@@ -31,7 +31,7 @@ export default handler(async (req, res, role, { px }) => {
     const id = new URL(req.url, 'http://x').searchParams.get('id') || '';
     if (!SHARE_ID_RE.test(id)) return send(res, 400, { error: 'Lien invalide' });
     if (!(await head(`${px}shares/${id}.json`))) return send(res, 404, { error: 'Lien introuvable' });
-    await Promise.all([del(`share/${id}.json`), del(`${px}shares/${id}.json`)]);
+    await Promise.all([main.del(`share/${id}.json`), del(`${px}shares/${id}.json`)]);
     return send(res, 200, { ok: true });
   }
   const body = await readJson(req);
@@ -45,8 +45,8 @@ export default handler(async (req, res, role, { px }) => {
     const id = newShareId();
     const created = new Date().toISOString();
     const title = String(a.name || '').slice(0, 80);
-    const share = { px, album, title, message: String(body.message || '').trim().slice(0, 1000), created, expires: null, pw: pw ? hashPassword(pw) : null, downloads: 0, views: 0 };
-    await putText(`share/${id}.json`, JSON.stringify(share), { ifNoneMatch: '*' });
+    const share = { px, ...(acct ? { uid: acct.uid } : {}), album, title, message: String(body.message || '').trim().slice(0, 1000), created, expires: null, pw: pw ? hashPassword(pw) : null, downloads: 0, views: 0 };
+    await main.putText(`share/${id}.json`, JSON.stringify(share), { ifNoneMatch: '*' });
     await putText(`${px}shares/${id}.json`, JSON.stringify({ id, title, album, n: a.items.length, created, expires: null, pw: !!pw }));
     return send(res, 200, { id, url: `${site}/t.html#${id}`, expires: null });
   }
@@ -60,10 +60,10 @@ export default handler(async (req, res, role, { px }) => {
   const created = new Date();
   const expires = new Date(created.getTime() + days * 86400000);
   const share = {
-    px, items: bs, title, message, created: created.toISOString(), expires: expires.toISOString(),
+    px, ...(acct ? { uid: acct.uid } : {}), items: bs, title, message, created: created.toISOString(), expires: expires.toISOString(),
     pw: pw ? hashPassword(pw) : null, downloads: 0, views: 0,
   };
-  await putText(`share/${id}.json`, JSON.stringify(share), { ifNoneMatch: '*' });
+  await main.putText(`share/${id}.json`, JSON.stringify(share), { ifNoneMatch: '*' });
   await putText(`${px}shares/${id}.json`, JSON.stringify({ id, title, n: bs.length, created: share.created, expires: share.expires, pw: !!pw }));
   send(res, 200, { id, url: `${site}/t.html#${id}`, expires: share.expires });
 }, { methods: ['GET', 'POST', 'DELETE'] });
