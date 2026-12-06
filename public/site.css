@@ -31,3 +31,9 @@ footer.legal { margin-top: 48px; font-size: 13.5px; color: var(--muted); display
 footer.legal a { color: var(--muted); }
 .todo { background: #fff3cd; color: #664d03; border-radius: 4px; padding: 0 4px; }
 @media (prefers-color-scheme: dark) { .todo { background: #4d3b00; color: #ffe08a; } }
+.steps { padding-left: 22px; line-height: 1.5; margin: 14px 0 18px; }
+.steps li { margin: 6px 0; }
+.steps a, .small a { color: var(--accent); }
+.page .field { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--muted); margin: 10px 0; }
+.page .field input { font: inherit; font-size: 16px; color: var(--text); border: 0; border-radius: 12px; background: var(--fill); padding: 12px; }
+.small { font-size: 13.5px; }

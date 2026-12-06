@@ -19,7 +19,7 @@ export async function openFriends({ api, dialog, toast, esc, copyText }) {
     : pct >= 80 ? `<p class="fr-warn">Attention : il reste ${esc(fmtSize(u.free - u.total))} avant la limite gratuite.</p>` : '';
   const row = (p) => `<li data-uid="${esc(p.uid)}">
       <div class="fr-who"><b>${esc(p.name || p.email || 'Abonné')}</b>
-        <span class="muted">${esc(PLAN_FR[p.plan] || p.plan || '')}${p.status === 'paused' ? ' · en pause' : ''}${!p.free && !['active', 'trialing'].includes(p.status) ? ` · ${esc(p.status)}` : ''}</span></div>
+        <span class="muted">${esc(PLAN_FR[p.plan] || p.plan || '')}${p.self ? ' · inscrit seul' : ''}${p.status === 'paused' ? ' · en pause' : ''}${!p.free && !['active', 'trialing'].includes(p.status) ? ` · ${esc(p.status)}` : ''}</span></div>
       ${p.free ? '' : `<div class="usage"><div style="width:${Math.min(100, (100 * p.used) / (p.quota || 1)).toFixed(1)}%;${p.used >= p.quota ? 'background:var(--danger)' : ''}"></div></div>`}
       <div class="fr-line"><span class="muted">${p.free ? (p.own ? '✓ Son stockage Backblaze est branché' : 'Pas encore branché son stockage') : `${esc(fmtSize(p.used))} sur ${esc(fmtSize(p.quota))}`}</span>
         <span class="fr-btns">
@@ -41,7 +41,7 @@ export async function openFriends({ api, dialog, toast, esc, copyText }) {
       <input type="text" id="frName" maxlength="40" placeholder="Prénom de l’ami" autocomplete="off" enterkeyhint="done">
       <button class="btn primary" type="button" id="frCreate">Créer</button>
     </div>
-    ${friends.length ? `<h3 class="us-h">Amis (${friends.length})</h3><ul class="fr-list">${friends.map(row).join('')}</ul>` : '<p class="muted">Aucun ami pour l’instant.</p>'}
+    ${friends.length ? `<h3 class="us-h">Amis et inscrits (${friends.length})</h3><ul class="fr-list">${friends.map(row).join('')}</ul>` : '<p class="muted">Aucun ami pour l’instant.</p>'}
     ${paid.length ? `<h3 class="us-h">Abonnés payants (${paid.length})</h3><ul class="fr-list">${paid.map(row).join('')}</ul>` : ''}
     <div class="row"><button class="btn" value="ok">Fermer</button></div>`;
 
