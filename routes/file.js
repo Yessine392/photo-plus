@@ -21,6 +21,7 @@ export default handler(async (req, res, role, { px }) => {
       query: { 'response-content-disposition': `attachment; filename="${dlName.replace(/[^\x20-\x7e]|"/g, '_')}"; filename*=UTF-8''${rfc3986(dlName)}` },
     }),
     p: signer.presign('GET', `${px}p/${b}.jpg`),
+    v: signer.presign('GET', `${px}v/${b}.mp4`), // vidéo d'une photo animée Android, si elle existe
     meta,
   });
 });

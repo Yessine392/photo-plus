@@ -16,6 +16,11 @@ Mon site personnel pour garder mes photos et vidéos **en qualité originale** (
 - **Albums** : Favoris, albums personnels, carte des lieux, albums automatiques (vidéos, selfies, captures d'écran, panoramas, RAW, Snapchat).
 - **Recherche** : lieux, mois, saisons, années, appareils, types, albums.
 - **Commentaires** sur chaque photo (bouton bulle dans la visionneuse, ou touche `c`) : visibles sur tous les appareils, recherchables, album automatique « Avec commentaires ». Avec le lien consultation (`VIEW_KEY`), on peut commenter en donnant son prénom ; seul le propriétaire peut supprimer un commentaire.
+- **Réactions** ❤️ 😂 😮 👍 😢 🔥 sous chaque photo, et **commentaires/réactions de la famille** sur les liens « album famille » (prénom demandé une fois). Menu ⋯ → *Activité de ta famille* liste ce qui a été laissé par les invités.
+- **Notifications** (menu ⋯ → *Notifications*) : Web Push standard, sans service tiers. Clés VAPID créées toutes seules dans `state/vapid.json`, appareils dans `state/push.json`. Sur iPhone, il faut l'app installée sur l'écran d'accueil (iOS 16.4+).
+- **Retouche** (crayon dans la visionneuse) : pivoter, recadrer, luminosité, contraste, saturation. L'original n'est jamais touché : seuls l'aperçu et la vignette sont recalculés (copies d'origine gardées dans `e/<base>/`, réglages dans `state/edits.json`), avec « Revenir à l'original ».
+- **Live Photos** : une photo iPhone et sa vidéo (même nom, à 3 s près) sont réunies, bouton LIVE pour la lire. Photos animées Android (Motion Photo) : la vidéo collée au JPEG est recopiée à l'envoi dans `v/<base>.mp4`, l'original reste identique.
+- **Espace utilisé et coût** (menu ⋯) : répartition, ajouts des 12 derniers mois, années, et coût estimé R2 + Backblaze.
 - **Sélection multiple** (toucher ou glisser) : partager, télécharger les originaux, favoris, album, supprimer.
 
 Favoris et albums sont dans `state/library.json`, les commentaires dans `state/comments.json` (écrit uniquement par le serveur, route `/api/comments`), les noms de lieux dans `state/places.json` (écriture protégée contre les modifications simultanées).

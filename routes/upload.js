@@ -47,6 +47,7 @@ export default handler(async (req, res, role, ctx) => {
       r.t = signer.presign('PUT', `${px}t/${b}.jpg`);
       r.p = signer.presign('PUT', `${px}p/${b}.jpg`);
       r.m = signer.presign('PUT', `${px}m/${b}.json`);
+      r.v = signer.presign('PUT', `${px}v/${b}.mp4`); // vidéo d'une photo animée Android
       return r;
     }),
   );

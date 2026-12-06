@@ -311,3 +311,37 @@ export async function derivatives(blob, name, kind = kindOf(blob, name)) {
     return null;
   }
 }
+
+/**
+ * Photo animée Android (Google « Motion Photo », Samsung) : la courte vidéo MP4 est collée à la fin du JPEG.
+ * On la recopie à part (v/<base>.mp4) pour pouvoir la lire ; le fichier original n'est pas modifié.
+ * Renvoie un Blob vidéo, ou null.
+ */
+export async function motionVideo(blob, name) {
+  if (!/^(jpe?g|heic|heif)$/.test(ext(name)) || blob.size > 80e6 || blob.size < 20000) return null;
+  const head = new TextDecoder('latin1').decode(await blob.slice(0, 256 * 1024).arrayBuffer());
+  if (!/MotionPhoto|MicroVideo|MotionPhoto_Data/i.test(head)) {
+    // Samsung peut ne rien annoncer au début : on regarde la fin du fichier
+    const tail = new TextDecoder('latin1').decode(await blob.slice(Math.max(0, blob.size - 64)).arrayBuffer());
+    if (!/SEFT/.test(tail)) return null;
+  }
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const isFtyp = (i) => i >= 0 && i + 8 <= buf.length && buf[i + 4] === 0x66 && buf[i + 5] === 0x74 && buf[i + 6] === 0x79 && buf[i + 7] === 0x70;
+  let start = -1;
+  const off = /MicroVideoOffset="(\d+)"/.exec(head) || /Semantic="MotionPhoto"[^>]*?Length="(\d+)"/.exec(head) || /Length="(\d+)"[^>]*?Semantic="MotionPhoto"/.exec(head);
+  if (off) {
+    const s = buf.length - Number(off[1]);
+    if (isFtyp(s)) start = s;
+  }
+  if (start < 0) {
+    // repli : premier « ftyp » plausible après la partie JPEG
+    for (let i = Math.floor(buf.length * 0.1); i < buf.length - 8; i++) {
+      if (buf[i + 4] === 0x66 && isFtyp(i)) {
+        const size = (buf[i] << 24) | (buf[i + 1] << 16) | (buf[i + 2] << 8) | buf[i + 3];
+        if (size >= 8 && size <= 64) { start = i; break; }
+      }
+    }
+  }
+  if (start < 0 || buf.length - start < 10000) return null;
+  return new Blob([buf.subarray(start)], { type: 'video/mp4' });
+}
