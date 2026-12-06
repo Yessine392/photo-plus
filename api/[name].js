@@ -2,6 +2,7 @@
 const ROUTES = {
   'account': () => import('../routes/account.js'),
   'checkout': () => import('../routes/checkout.js'),
+  'comments': () => import('../routes/comments.js'),
   'delete': () => import('../routes/delete.js'),
   'export': () => import('../routes/export.js'),
   'file': () => import('../routes/file.js'),
@@ -9,11 +10,14 @@ const ROUTES = {
   'meta': () => import('../routes/meta.js'),
   'move': () => import('../routes/move.js'),
   'share': () => import('../routes/share.js'),
+  'push': () => import('../routes/push.js'),
   'shortcut': () => import('../routes/shortcut.js'),
   'state': () => import('../routes/state.js'),
   'stripe-webhook': () => import('../routes/stripe-webhook.js'),
   't': () => import('../routes/t.js'),
   'upload': () => import('../routes/upload.js'),
+  'usage': () => import('../routes/usage.js'),
+  'edit': () => import('../routes/edit.js'),
   'welcome': () => import('../routes/welcome.js'),
 };
 

@@ -29,3 +29,24 @@ self.addEventListener('fetch', (event) => {
     })());
   }
 });
+
+// Notifications (commentaires et réactions de la famille)
+self.addEventListener('push', (event) => {
+  let m = {};
+  try { m = event.data ? event.data.json() : {}; } catch { m = { body: event.data && event.data.text() }; }
+  event.waitUntil(self.registration.showNotification(m.title || 'Photo +', {
+    body: m.body || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: m.url || 'photoplus', data: { url: m.url || '/' },
+  }));
+});
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = new URL((event.notification.data && event.notification.data.url) || '/', self.location.origin);
+  if (url.origin !== self.location.origin) return;
+  event.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const w of wins) {
+      if (new URL(w.url).origin === url.origin && 'navigate' in w) { await w.focus(); return w.navigate(url.href); }
+    }
+    return self.clients.openWindow(url.href);
+  })());
+});

@@ -2,7 +2,8 @@
 // glisser vers le bas pour fermer, vers le haut pour les infos, diaporama.
 const SAFARI = /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
 const WEB_IMG = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp']);
-const canShowOriginal = (it) => WEB_IMG.has(it.ext) || (SAFARI && (it.ext === 'heic' || it.ext === 'heif'));
+const canShowOriginal = (it) => !it.e && canShowOriginalFormat(it); // photo retouchée : on reste sur la version retouchée
+const canShowOriginalFormat = (it) => WEB_IMG.has(it.ext) || (SAFARI && (it.ext === 'heic' || it.ext === 'heif'));
 const MAX_ZOOM = 8;
 const SLIDE_MS = 3500;
 
@@ -13,6 +14,8 @@ const ICON = {
   share: '<svg viewBox="0 0 24 24"><path d="M12 3v12M7.5 7.5L12 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   fav: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   favOn: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="2"/></svg>',
+  comment: '<svg viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="7.6" r="1.3" fill="currentColor"/></svg>',
   album: '<svg viewBox="0 0 24 24"><rect x="3.5" y="6.5" width="13" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 10v6M7 13h6M7 3.5h10a3.5 3.5 0 0 1 3.5 3.5v10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   download: '<svg viewBox="0 0 24 24"><path d="M12 3v12M7.5 10.5L12 15l4.5-4.5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -24,6 +27,7 @@ const DATE_SOURCES = { exif: 'appareil photo', nom: 'nom du fichier', fichier: '
 
 export function createViewer(ctx) {
   const { el, fileInfo, thumbUrl, isFav, isAdmin, placeOf, fmtSize, F, esc, cap, toast } = ctx;
+  const commentsOf = ctx.commentsOf || (() => []);
   el.innerHTML = `
     <div class="v-bg"></div>
     <div class="v-track"></div>
@@ -32,12 +36,15 @@ export function createViewer(ctx) {
     <div class="v-top v-chrome">
       <button class="v-btn" data-v="close" aria-label="Fermer">${ICON.close}</button>
       <div class="v-t"><b></b><span></span></div>
+      <button class="v-live-btn" data-v="live" aria-label="Lire la photo animée" hidden>LIVE</button>
+      <button class="v-btn" data-v="edit" aria-label="Retoucher" hidden>${ICON.edit}</button>
       <button class="v-btn" data-v="play" aria-label="Diaporama">${ICON.play}</button>
     </div>
     <div class="v-bottom v-chrome">
       <button class="v-btn" data-v="share" aria-label="Partager">${ICON.share}</button>
       <button class="v-btn" data-v="fav" aria-label="Favori">${ICON.fav}</button>
       <button class="v-btn" data-v="info" aria-label="Informations">${ICON.info}</button>
+      <button class="v-btn v-cm" data-v="comment" aria-label="Commentaires">${ICON.comment}<i></i></button>
       <button class="v-btn" data-v="album" aria-label="Ajouter à un album">${ICON.album}</button>
       <button class="v-btn" data-v="download" aria-label="Télécharger l’original">${ICON.download}</button>
       <button class="v-btn danger" data-v="delete" aria-label="Supprimer">${ICON.trash}</button>
@@ -60,7 +67,12 @@ export function createViewer(ctx) {
   let slideTimer = null;
   let infoOpen = false;
   const cache = new Map(); // b → { box, media, kind, loaded }
-  const api = { open: openV, close, isOpen: () => open, refresh, onClosed: null };
+  const api = { open: openV, close, isOpen: () => open, refresh, onClosed: null, invalidate };
+  function invalidate(b) {
+    const e = cache.get(b);
+    if (e) { cache.delete(b); e.media.removeAttribute('src'); }
+    if (open) render();
+  }
 
   const W = () => el.clientWidth;
   const H = () => el.clientHeight;
@@ -204,6 +216,7 @@ export function createViewer(ctx) {
   function render() {
     const it = cur();
     if (!it) return;
+    stopLive();
     resetZoom();
     [-1, 0, 1].forEach((d, k) => {
       const s = slides[k];
@@ -256,6 +269,12 @@ export function createViewer(ctx) {
     $('[data-v="album"]').hidden = !isAdmin();
     $('[data-v="delete"]').hidden = !isAdmin();
     $('[data-v="info"]').classList.toggle('on-info', infoOpen);
+    $('[data-v="live"]').hidden = !(it.live || it.lv);
+    $('[data-v="edit"]').hidden = !(ctx.onEdit && isAdmin() && !it.video && it.p && !it.x);
+    const nc = commentsOf(it.b).filter((c) => !c.r).length;
+    const cb = $('[data-v="comment"]');
+    cb.hidden = !ctx.onComment;
+    cb.querySelector('i').textContent = nc ? String(nc) : '';
     $('[data-v="play"]').innerHTML = slideTimer ? ICON.pause : ICON.play;
     $('[data-v="play"]').hidden = list.filter((x) => !x.video).length < 2;
     $('.v-nav.prev').hidden = idx === 0;
@@ -331,6 +350,42 @@ export function createViewer(ctx) {
   }
 
   // ---------------------------------------------------------------------------------------
+  // Photos animées (Live Photo iPhone : photo + courte vidéo ; Motion Photo Android : vidéo extraite)
+  // ---------------------------------------------------------------------------------------
+  let liveVid = null;
+  function stopLive() {
+    if (!liveVid) return;
+    const v = liveVid;
+    liveVid = null;
+    v.pause();
+    v.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200 }).onfinish = () => v.remove();
+  }
+  async function playLive() {
+    const it = cur();
+    const e = curEntry();
+    if (!it || !e || !(it.live || it.lv)) return;
+    stopLive();
+    const btn = $('[data-v="live"]');
+    btn.classList.add('on');
+    try {
+      const url = it.live ? (await fileInfo(it.live.b)).o : (await fileInfo(it.b)).v;
+      if (!url || cur() !== it) return;
+      const slide = slides[1].getBoundingClientRect();
+      const r = e.media.getBoundingClientRect();
+      const v = document.createElement('video');
+      v.className = 'v-live';
+      v.playsInline = true;
+      v.src = url;
+      Object.assign(v.style, { left: `${r.left - slide.left}px`, top: `${r.top - slide.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+      slides[1].appendChild(v);
+      liveVid = v;
+      v.onended = stopLive;
+      v.onerror = () => { stopLive(); toast('Ce navigateur ne sait pas lire cette vidéo.'); };
+      await v.play().catch(() => { v.muted = true; return v.play(); });
+    } catch (err) { toast(`Lecture impossible : ${err.message}`); } finally { btn.classList.remove('on'); }
+  }
+
+  // ---------------------------------------------------------------------------------------
   // Panneau d'informations
   // ---------------------------------------------------------------------------------------
   function miniMap(g) {
@@ -361,9 +416,106 @@ export function createViewer(ctx) {
     return v >= 1 ? `${v.toLocaleString('fr-FR')} s` : `1/${Math.round(1 / v)} s`;
   }
 
+  const AGO = new Intl.RelativeTimeFormat('fr-FR', { numeric: 'auto' });
+  function ago(iso) {
+    const s = (Date.parse(iso) - Date.now()) / 1000;
+    if (!isFinite(s)) return '';
+    if (s > -60) return 'à l’instant';
+    if (s > -3600) return AGO.format(Math.round(s / 60), 'minute');
+    if (s > -86400) return AGO.format(Math.round(s / 3600), 'hour');
+    if (s > -86400 * 7) return AGO.format(Math.round(s / 86400), 'day');
+    return F.long.format(new Date(iso));
+  }
+  const EMOJIS = ['❤️', '😂', '😮', '👍', '😢', '🔥'];
+  const isMine = ctx.isMine || (() => false);
+  const authorOf = (c) => c.by || (c.guest ? 'Invité' : ctx.ownerLabel || (isAdmin() ? 'Moi' : 'Propriétaire'));
+  function reactionsHtml(all) {
+    if (!ctx.onReact) return '';
+    const rs = all.filter((c) => c.r);
+    return `<div class="reacts" role="group" aria-label="Réactions">${EMOJIS.map((e) => {
+      const mine = rs.filter((c) => c.r === e);
+      const on = mine.some(isMine);
+      const names = [...new Set(mine.map(authorOf))].join(', ');
+      return `<button type="button" data-react="${e}" class="${on ? 'on' : ''}" aria-pressed="${on}" title="${esc(names)}">${e}${mine.length ? `<b>${mine.length}</b>` : ''}</button>`;
+    }).join('')}</div>${rs.length ? `<div class="react-who">${esc([...new Set(rs.map((c) => `${authorOf(c)} ${c.r}`))].join(' · '))}</div>` : ''}`;
+  }
+  function commentsHtml(it) {
+    const all = commentsOf(it.b);
+    const cs = all.filter((c) => !c.r);
+    return `${reactionsHtml(all)}<h4>Commentaires${cs.length ? ` <small>${cs.length}</small>` : ''}</h4>
+      ${cs.map((c) => `<div class="cmt" data-id="${esc(c.id)}">
+        <div class="cmt-t">${esc(c.t)}</div>
+        <div class="cmt-m">${esc([authorOf(c), ago(c.at)].filter(Boolean).join(' · '))}${isAdmin() ? '<button type="button" data-cdel aria-label="Supprimer le commentaire">Supprimer</button>' : ''}</div>
+      </div>`).join('') || '<div class="cmt-empty">Aucun commentaire pour l’instant.</div>'}
+      ${ctx.onComment ? `<form class="cmt-new">
+        <textarea rows="2" maxlength="2000" placeholder="Ajouter un commentaire…" aria-label="Nouveau commentaire"></textarea>
+        <button type="submit" class="btn primary">Publier</button>
+      </form>` : ''}`;
+  }
+  function fillComments(keepDraft = true) {
+    const it = cur();
+    const box = info.querySelector('.v-cmts');
+    if (!it || !box) return;
+    const ta = box.querySelector('textarea');
+    const draft = keepDraft && ta && box.dataset.b === it.b ? ta.value : '';
+    const focused = ta && document.activeElement === ta;
+    box.dataset.b = it.b;
+    box.innerHTML = commentsHtml(it);
+    const nt = box.querySelector('textarea');
+    if (nt) { nt.value = draft; if (focused) nt.focus(); }
+  }
+  info.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const it = cur();
+    const form = e.target.closest('.cmt-new');
+    if (!it || !form) return;
+    const ta = form.querySelector('textarea');
+    const btn = form.querySelector('button');
+    const text = ta.value.trim();
+    if (!text) { ta.focus(); return; }
+    btn.disabled = true;
+    try {
+      const c = await ctx.onComment(it, text);
+      if (c) { ta.value = ''; if (cur() === it) fillComments(false); chrome(); }
+    } catch (err) { toast(`Échec : ${err.message}`); } finally { btn.disabled = false; }
+  });
+  info.addEventListener('keydown', (e) => {
+    // Entrée publie (Maj+Entrée = retour à la ligne), comme dans une messagerie
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('.cmt-new textarea')) {
+      e.preventDefault();
+      e.target.form.requestSubmit();
+    }
+  });
+  info.addEventListener('click', async (e) => {
+    const rb = e.target.closest('[data-react]');
+    if (rb) {
+      e.preventDefault();
+      const it = cur();
+      if (!it || rb.disabled) return;
+      rb.disabled = true;
+      rb.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.3)' }, { transform: 'scale(1)' }], { duration: 260 });
+      try { await ctx.onReact(it, rb.dataset.react); if (cur() === it) fillComments(); } catch (err) { toast(`Échec : ${err.message}`); } finally { rb.disabled = false; }
+      return;
+    }
+    const del = e.target.closest('[data-cdel]');
+    if (!del) return;
+    e.preventDefault();
+    const it = cur();
+    const id = del.closest('.cmt')?.dataset.id;
+    if (!it || !id) return;
+    try {
+      if (await ctx.onDelComment(it, id) && cur() === it) { fillComments(); chrome(); }
+    } catch (err) { toast(`Échec : ${err.message}`); }
+  });
+
   async function fillInfo() {
     const it = cur();
     if (!it) return;
+    if (info.dataset.b !== it.b) {
+      info.dataset.b = it.b;
+      info.innerHTML = '<div class="grab"></div><div class="v-head"></div><div class="v-cmts"></div><div class="v-meta"></div>';
+    }
+    fillComments();
     const p = placeOf(it);
     const g = it.m && it.m.g;
     const d = it.d;
@@ -375,6 +527,8 @@ export function createViewer(ctx) {
     if (it.shot) tags.push('Capture d’écran');
     if (it.raw) tags.push('RAW');
     if (it.snap) tags.push('Snapchat');
+    if (it.live || it.lv) tags.push('Live');
+    if (it.e) tags.push('Retouchée (original intact)');
     const render = (f) => {
       if (cur() !== it) return;
       const meta = (f && f.meta) || {};
@@ -389,10 +543,11 @@ export function createViewer(ctx) {
         exposure(x.exposure),
       ].filter(Boolean);
       const placeTxt = p ? [p.c, p.r, p.p].filter((v, i, a) => v && a.indexOf(v) === i).join(', ') : '';
-      info.innerHTML = `
-        <div class="grab"></div>
+      info.querySelector('.v-head').innerHTML = `
         <h3>${esc(d ? cap(F.long.format(d)) : 'Date inconnue')}</h3>
         <div class="when">${esc([d && F.time.format(d), placeTxt].filter(Boolean).join(' · '))}${meta.dateSource && meta.dateSource !== 'exif' ? ` <br><small>Date lue depuis : ${esc(DATE_SOURCES[meta.dateSource] || meta.dateSource)}</small>` : ''}</div>
+`;
+      info.querySelector('.v-meta').innerHTML = `
         ${g ? miniMap(g) : ''}
         ${cam || exif.length ? `<div class="box">
           ${cam ? `<div style="font-weight:600">${esc(cam)}</div>` : ''}
@@ -413,10 +568,17 @@ export function createViewer(ctx) {
     render(null);
     try { render(await fileInfo(it.b)); } catch { /* infos de base seulement */ }
   }
-  function toggleInfo(on = !infoOpen) {
+  function toggleInfo(on = !infoOpen, focusComment = false) {
     infoOpen = on;
     info.classList.toggle('open', on);
     if (on) { setBare(false); fillInfo(); resetZoom(); applyZoom(true); }
+    if (on && focusComment) {
+      const sec = info.querySelector('.v-cmts');
+      if (sec) sec.scrollIntoView({ block: 'start' });
+      const ta = info.querySelector('.cmt-new textarea');
+      // sur téléphone, attendre la fin de l'animation du panneau avant d'ouvrir le clavier
+      if (ta) setTimeout(() => ta.focus({ preventScroll: true }), 300);
+    }
     chrome();
   }
 
@@ -435,6 +597,9 @@ export function createViewer(ctx) {
       case 'close': close(); break;
       case 'play': if (slideTimer) { stopSlideshow(); setBare(false); } else startSlideshow(); break;
       case 'info': toggleInfo(); break;
+      case 'live': playLive(); break;
+      case 'edit': ctx.onEdit(it); break;
+      case 'comment': if (infoOpen) toggleInfo(false); else toggleInfo(true, true); break;
       case 'share': ctx.onShare(it); break;
       case 'download': ctx.onDownload(it); break;
       case 'album': ctx.onAlbum(it); break;
@@ -686,6 +851,7 @@ export function createViewer(ctx) {
     else if (k === 'ArrowLeft') { stopSlideshow(); go(-1); }
     else if (k === 'Escape') { if (infoOpen) toggleInfo(false); else if (Z.s > 1) { resetZoom(); applyZoom(true); } else close(); }
     else if (k === 'i') toggleInfo();
+    else if (k === 'c' && ctx.onComment) toggleInfo(true, true);
     else if (k === ' ') { if (cur()?.video) return; if (slideTimer) { stopSlideshow(); setBare(false); } else startSlideshow(); }
     else if (k === 'f' && isAdmin()) $('[data-v="fav"]').click();
     else if (k === '+' || k === '=') { const ent = curEntry(); if (ent && ent.kind === 'image') zoomAt(ent, Z.s * 1.5, W() / 2, H() / 2, true); }
@@ -720,6 +886,7 @@ export function createViewer(ctx) {
     const e = curEntry();
     if (e) e.media.animate([{ transform: 'scale(.92)' }, { transform: 'scale(1)' }], { duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)' });
     if (opts.slideshow) startSlideshow();
+    else if (opts.comments && ctx.onComment) setTimeout(() => { if (open) toggleInfo(true, true); }, 250);
   }
 
   function close(fromPop = false) {

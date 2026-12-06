@@ -2,11 +2,16 @@ import { send, readJson } from '../lib/http.js';
 import { getWithEtag, getText, putText, listAll, makeSigner, rfc3986 } from '../lib/r2.js';
 import { trashMap } from '../lib/trash.js';
 import { SHARE_ID_RE, checkPassword, isExpired } from '../lib/shares.js';
+import { readComments, addComment, toggleReaction, clean } from '../lib/comments.js';
+import { notifyOwner } from '../lib/push.js';
+import { siteUrl } from '../lib/site.js';
+import { guestMessage } from './comments.js';
 
 // Page publique d'un lien de transfert (aucune clé secrète nécessaire, seulement l'identifiant du lien).
 //  POST { id, password?, action?: 'open' | 'download' }
 //   open     → { title, message, expires, items:[{ n, s, t, p, o, video }] }  (compte une visite)
 //   download → compte un téléchargement
+//   comment  { b, text, by } / react { b, emoji, by } → albums « famille » seulement : commentaires et réactions
 const DL_HEADER = (name) => `attachment; filename="${name.replace(/[^\x20-\x7e]|"/g, '_')}"; filename*=UTF-8''${rfc3986(name)}`;
 const isVideo = (n) => /\.(mov|mp4|m4v|3gp|webm|avi|mkv)$/i.test(n);
 
@@ -35,7 +40,8 @@ async function failedAttempt(id) {
 export default async function t(req, res) {
   try {
     if (req.method !== 'POST') return send(res, 405, { error: 'Méthode non autorisée' });
-    const { id, password, action = 'open' } = await readJson(req);
+    const body = await readJson(req);
+    const { id, password, action = 'open' } = body;
     if (!SHARE_ID_RE.test(id || '')) return send(res, 404, { error: 'Ce lien n’existe pas.' });
     const r = await getWithEtag(`share/${id}.json`);
     if (!r) return send(res, 404, { error: 'Ce lien n’existe pas ou a été supprimé.' });
@@ -50,6 +56,28 @@ export default async function t(req, res) {
       return send(res, 401, { needPassword: true, wrong: !!password, title: s.title || '' });
     }
     if (action === 'download') { await bump(id, 'downloads'); return send(res, 200, { ok: true }); }
+
+    if (action === 'comment' || action === 'react') {
+      if (!s.album) return send(res, 403, { error: 'Les commentaires ne sont possibles que sur un album partagé.' });
+      const px = s.px || '';
+      const lib = JSON.parse((await getText(`${px}state/library.json`).catch(() => null)) || '{}');
+      const a = (lib.albums || []).find((x) => x.id === s.album);
+      const b = String(body.b || '');
+      if (!a || !a.items.includes(b)) return send(res, 404, { error: 'Photo introuvable dans cet album' });
+      const author = { by: clean(body.by, 40), guest: true };
+      const r = action === 'react'
+        ? await toggleReaction(px, b, String(body.emoji || ''), author)
+        : await addComment(px, b, body.text, author);
+      if (r.error) return send(res, r.status, { error: r.error });
+      const entry = r.comment || (r.on && r.entry);
+      if (entry) {
+        const site = siteUrl(req);
+        const m = guestMessage(entry, b, site);
+        m.body = `${m.body} · album « ${a.name} »`.slice(0, 220);
+        await notifyOwner(px, m, site);
+      }
+      return send(res, 200, r);
+    }
 
     const remaining = s.expires ? Math.floor((Date.parse(s.expires) - Date.now()) / 1000) : Infinity;
     const signer = makeSigner({ expires: Math.max(60, Math.min(3 * 3600, remaining)) });
@@ -69,6 +97,7 @@ export default async function t(req, res) {
     const [originals, thumbs, previews] = await Promise.all([listAll(`${px}o/`), listAll(`${px}t/`), listAll(`${px}p/`)]);
     const hasT = new Set(thumbs.map((o) => o.key.slice(px.length + 2, -4)));
     const hasP = new Set(previews.map((o) => o.key.slice(px.length + 2, -4)));
+    const comments = s.album ? (await readComments(px).catch(() => ({ data: {} }))).data : {};
     const items = [];
     for (const o of originals) {
       const m = /^o\/([^/]+)\/(.+)$/.exec(o.key.slice(px.length));
@@ -76,6 +105,7 @@ export default async function t(req, res) {
       const [, b, n] = m;
       items.push({
         n, s: o.size, d: b.slice(0, 15), video: isVideo(n),
+        ...(s.album ? { b, c: comments[b] || [] } : {}),
         t: hasT.has(b) ? signer.presign('GET', `${px}t/${b}.jpg`) : null,
         p: hasP.has(b) ? signer.presign('GET', `${px}p/${b}.jpg`) : null,
         o: signer.presign('GET', o.key),
@@ -84,7 +114,7 @@ export default async function t(req, res) {
     }
     items.sort((a, b) => (a.d < b.d ? -1 : 1));
     await bump(id, 'views').catch(() => {});
-    send(res, 200, { title, message: s.message || '', expires: s.expires, created: s.created, album: !!s.album, items });
+    send(res, 200, { title, message: s.message || '', expires: s.expires, created: s.created, album: !!s.album, comments: !!s.album, items });
   } catch (e) {
     console.error(e);
     send(res, 500, { error: String(e.message || e) });

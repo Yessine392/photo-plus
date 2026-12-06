@@ -34,6 +34,28 @@ function dateOf(stamp) {
   return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
 }
 
+const bubble = (x) => { const n = x.c.filter((c) => !c.r).length; return n ? `<span class="cmc">💬 ${n}</span>` : ''; };
+const NAME_STORE = 'photoplus.name';
+const myName = () => { try { return localStorage.getItem(NAME_STORE) || ''; } catch { return ''; } };
+function askName() {
+  let n = myName();
+  if (n) return n;
+  n = (window.prompt('Ton prénom (il sera affiché avec ton commentaire) :') || '').trim().slice(0, 40);
+  if (n) try { localStorage.setItem(NAME_STORE, n); } catch { /* navigation privée */ }
+  return n;
+}
+async function guestCall(action, it, extra) {
+  const by = askName();
+  if (!by) return null;
+  const r = await fetch('/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, password, action, b: it.rb, by, ...extra }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `Erreur ${r.status}`);
+  it.c = d.list || [];
+  const tile = document.querySelector(`#grid [data-i="${items.indexOf(it)}"]`);
+  if (tile) { tile.querySelector('.cmc')?.remove(); tile.insertAdjacentHTML('beforeend', bubble(it)); }
+  return d;
+}
+
 async function open() {
   const { status, d } = await call('open');
   const box = $('#box');
@@ -51,8 +73,9 @@ async function open() {
     return;
   }
   data = d;
+  if (d.comments) setupComments();
   items = d.items.map((x, i) => ({
-    ...x, b: 'x' + i, d: dateOf(x.d), ext: (x.n.split('.').pop() || '').toLowerCase(), m: null, p: x.p ? 1 : 0, _p: x.p,
+    ...x, rb: x.b, c: x.c || [], b: 'x' + i, d: dateOf(x.d), ext: (x.n.split('.').pop() || '').toLowerCase(), m: null, p: x.p ? 1 : 0, _p: x.p,
   }));
   const total = items.reduce((s, x) => s + x.s, 0);
   const nv = items.filter((x) => x.video).length;
@@ -66,7 +89,8 @@ async function open() {
     </div>
     ${d.message ? `<div class="tx-msg">${esc(d.message)}</div>` : ''}
     <div class="tx-bar" id="bar" hidden><div></div></div><p class="muted" id="prog"></p>
-    <div class="tx-grid" id="grid">${items.map((x, i) => `<button data-i="${i}" aria-label="${esc(x.n)}">${x.t ? `<img loading="lazy" src="${x.t}" alt="">` : `<span class="ph">${esc(x.n)}</span>`}${x.video ? '<span class="vid">▶︎ vidéo</span>' : ''}</button>`).join('')}</div>
+    <div class="tx-grid" id="grid">${items.map((x, i) => `<button data-i="${i}" aria-label="${esc(x.n)}">${x.t ? `<img loading="lazy" src="${x.t}" alt="">` : `<span class="ph">${esc(x.n)}</span>`}${x.video ? '<span class="vid">▶︎ vidéo</span>' : ''}${bubble(x)}</button>`).join('')}</div>
+    ${d.comments ? '<p class="muted" style="font-size:14px;margin-top:10px">💬 Touche une photo puis la bulle pour laisser un commentaire ou une réaction.</p>' : ''}
     <p class="muted" style="font-size:14px;margin-top:14px">Les fichiers sont les originaux, octet pour octet (HEIC, RAW, vidéos 4K compris).</p>`;
   $('#grid').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) viewer.open(items, +b.dataset.i); };
   $('#all').onclick = downloadAll;
@@ -141,15 +165,25 @@ async function downloadAll() {
   }
 }
 
-const viewer = createViewer({
+const viewerCtx = {
   el: $('#viewer'),
   fileInfo: async (b) => { const it = items.find((x) => x.b === b); return { o: it.o, p: it._p, dl: it.dl, meta: null }; },
   thumbUrl: (it) => it && it.t, isFav: () => false, isAdmin: () => false, placeOf: () => null,
   fmtSize, F, esc, cap, toast,
   onShare: downloadOne, onDownload: downloadOne,
   onFav() {}, onAlbum() {}, onDelete: async () => false, onMap() {},
-});
+  commentsOf: (b) => { const it = items.find((x) => x.b === b); return (it && it.c) || []; },
+  ownerLabel: 'Auteur de l’album',
+  isMine: (c) => !!c.guest && !!myName() && String(c.by || '').toLowerCase() === myName().toLowerCase(),
+};
+const viewer = createViewer(viewerCtx);
 viewer.onClosed = () => {};
 
 if (!/^[A-Za-z0-9_-]{22}$/.test(id)) $('#box').innerHTML = '<h1>Lien incomplet</h1><p class="lead">Vérifie que tu as copié le lien en entier.</p>';
 else open();
+
+function setupComments() {
+  // fonctions branchées après coup : la visionneuse les lit au moment où elle en a besoin
+  viewerCtx.onComment = async (it, text) => { const r = await guestCall('comment', it, { text }); return r && r.comment; };
+  viewerCtx.onReact = (it, emoji) => guestCall('react', it, { emoji });
+}

@@ -1,5 +1,5 @@
 import { handler, send, BASE_RE } from '../lib/http.js';
-import { listAll, makeSigner } from '../lib/r2.js';
+import { listAll, makeSigner, getText } from '../lib/r2.js';
 import { publicAccount } from '../lib/accounts.js';
 import { trashMap, purgeExpired } from '../lib/trash.js';
 
@@ -10,7 +10,13 @@ const TTL = 2 * 24 * 3600;
 
 export default handler(async (req, res, role, ctx) => {
   const { px } = ctx;
-  const [originals, thumbs, previews, trash] = await Promise.all([listAll(`${px}o/`), listAll(`${px}t/`), listAll(`${px}p/`), trashMap(px)]);
+  const [originals, thumbs, previews, trash, lives, editsTxt] = await Promise.all([
+    listAll(`${px}o/`), listAll(`${px}t/`), listAll(`${px}p/`), trashMap(px), listAll(`${px}v/`), getText(`${px}state/edits.json`).catch(() => null),
+  ]);
+  let edits = {};
+  try { edits = JSON.parse(editsTxt || '{}') || {}; } catch { edits = {}; }
+  // photos animées Android (vidéo extraite à l'envoi) : v/<base>.mp4
+  const hasLive = new Set(lives.map((o) => o.key.slice(px.length + 2, -4)));
   // éléments restés 30 jours dans « Supprimés récemment » : effacés pour de bon
   const purged = new Set(trash.size ? await purgeExpired(px, trash) : []);
   const hasThumb = new Set(thumbs.map((o) => o.key.slice(px.length + 2, -4)));
@@ -44,6 +50,12 @@ export default handler(async (req, res, role, ctx) => {
       }
     }
     if (hasPreview.has(b)) item.p = 1;
+    if (hasLive.has(b)) item.lv = 1;
+    if (edits[b] && hasThumb.has(b)) {
+      // photo retouchée : lien de vignette différent à chaque retouche (sinon l'ancienne resterait en cache)
+      item.e = edits[b].at;
+      item.tu = signer.presign('GET', `${px}t/${b}.jpg`, { query: { ...cacheQuery, 'response-content-disposition': `inline; filename="r${Date.parse(edits[b].at) || 0}.jpg"` } });
+    }
     items.push(item);
   }
   items.sort((x, y) => (x.b < y.b ? 1 : -1));
