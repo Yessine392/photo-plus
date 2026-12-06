@@ -33,7 +33,7 @@ export default handler(async (req, res, role, ctx) => {
     }
     const people = accts.map((a) => ({
       uid: a.uid, name: a.name || null, email: a.email || null, plan: a.plan, free: !!a.free, status: a.status,
-      quota: a.quota ?? QUOTA, used: per[a.uid] || 0, created: a.created, own: !!a.storage, ownBucket: a.storage ? a.storage.bucket : null,
+      quota: a.quota ?? QUOTA, used: per[a.uid] || 0, created: a.created, own: !!a.storage, self: !!a.self, ownBucket: a.storage ? a.storage.bucket : null,
     })).sort((a, b) => (a.created < b.created ? 1 : -1));
     return send(res, 200, { ...pool(total), owner, people });
   }
