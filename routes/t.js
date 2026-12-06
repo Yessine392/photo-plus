@@ -1,5 +1,7 @@
 import { send, readJson } from '../lib/http.js';
-import { getWithEtag, getText, putText, listAll, makeSigner, rfc3986 } from '../lib/r2.js';
+import { getWithEtag, getText, putText, listAll, makeSigner, rfc3986, main, storage } from '../lib/r2.js';
+import { accountForUid } from '../lib/accounts.js';
+import { storageConfig } from '../lib/byo.js';
 import { trashMap } from '../lib/trash.js';
 import { SHARE_ID_RE, checkPassword, isExpired } from '../lib/shares.js';
 import { readComments, addComment, toggleReaction, clean } from '../lib/comments.js';
@@ -17,33 +19,56 @@ const isVideo = (n) => /\.(mov|mp4|m4v|3gp|webm|avi|mkv)$/i.test(n);
 
 async function bump(id, field) {
   for (let i = 0; i < 3; i++) {
-    const r = await getWithEtag(`share/${id}.json`);
+    const r = await main.getWithEtag(`share/${id}.json`);
     if (!r) return;
     const s = JSON.parse(r.text);
     s[field] = (s[field] || 0) + 1;
-    try { await putText(`share/${id}.json`, JSON.stringify(s), { ifMatch: r.etag }); return; } catch (e) { if (e.status !== 412) return; }
+    try { await main.putText(`share/${id}.json`, JSON.stringify(s), { ifMatch: r.etag }); return; } catch (e) { if (e.status !== 412) return; }
   }
 }
 
 /** 10 mauvais mots de passe → lien bloqué 15 minutes. */
 async function failedAttempt(id) {
   for (let i = 0; i < 3; i++) {
-    const r = await getWithEtag(`share/${id}.json`);
+    const r = await main.getWithEtag(`share/${id}.json`);
     if (!r) return;
     const s = JSON.parse(r.text);
     s.fails = (s.fails || 0) + 1;
     if (s.fails >= 10) { s.fails = 0; s.lockUntil = new Date(Date.now() + 15 * 60000).toISOString(); }
-    try { await putText(`share/${id}.json`, JSON.stringify(s), { ifMatch: r.etag }); return; } catch (e) { if (e.status !== 412) return; }
+    try { await main.putText(`share/${id}.json`, JSON.stringify(s), { ifMatch: r.etag }); return; } catch (e) { if (e.status !== 412) return; }
   }
 }
 
 export default async function t(req, res) {
+  // Le lien est indexé dans le bucket du site ; les photos d'un ami qui a son propre stockage sont chez lui.
+  try {
+    if (req.method !== 'POST') return send(res, 405, { error: 'Méthode non autorisée' });
+    const body = await readJson(req);
+    req.body = body;
+    const id = body.id;
+    let cfg = null;
+    if (SHARE_ID_RE.test(id || '')) {
+      const r = await main.getWithEtag(`share/${id}.json`);
+      const s = r ? JSON.parse(r.text) : null;
+      if (s && s.uid) {
+        const a = await accountForUid(s.uid);
+        if (a && a.a.storage) cfg = storageConfig(a.a.storage);
+      }
+    }
+    return cfg ? storage.run(cfg, () => open(req, res)) : open(req, res);
+  } catch (e) {
+    console.error(e);
+    send(res, 500, { error: String(e.message || e) });
+  }
+}
+
+async function open(req, res) {
   try {
     if (req.method !== 'POST') return send(res, 405, { error: 'Méthode non autorisée' });
     const body = await readJson(req);
     const { id, password, action = 'open' } = body;
     if (!SHARE_ID_RE.test(id || '')) return send(res, 404, { error: 'Ce lien n’existe pas.' });
-    const r = await getWithEtag(`share/${id}.json`);
+    const r = await main.getWithEtag(`share/${id}.json`);
     if (!r) return send(res, 404, { error: 'Ce lien n’existe pas ou a été supprimé.' });
     const s = JSON.parse(r.text);
     if (isExpired(s)) return send(res, 410, { error: 'Ce lien a expiré.' });

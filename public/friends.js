@@ -1,6 +1,5 @@
-// « Espaces de mes amis » (propriétaire du site) : réserve gratuite de 10 Go, création d'un espace gratuit
-// pour un ami (lien secret à lui envoyer), nouveau lien, quota, pause.
-const QUOTAS = [0.5, 1, 2, 3, 5];
+// « Espaces de mes amis » (propriétaire du site) : création d'un espace pour un ami (lien secret à lui envoyer),
+// nouveau lien, pause. Les amis rangent leurs photos dans LEUR stockage gratuit Backblaze : 0 octet chez toi.
 const PLAN_FR = { free: 'Gratuit', month: '1,99 €/mois', year: '19,99 €/an' };
 
 // Tailles en unités décimales, comme Cloudflare compte ses 10 Go gratuits.
@@ -13,37 +12,33 @@ export async function openFriends({ api, dialog, toast, esc, copyText }) {
   try { u = await api('/api/friends'); } catch (e) { toast(`Échec : ${e.message}`); d.close(); return; }
   if (!d.open) return;
   const pct = Math.min(100, (100 * u.total) / u.free);
-  const left = Math.max(0, u.stopAt - u.total);
   const friends = u.people.filter((p) => p.free);
   const paid = u.people.filter((p) => !p.free);
-  const friendsUsed = friends.reduce((s, p) => s + p.used, 0);
-  const warn = u.total >= u.stopAt
-    ? '<p class="fr-warn">La réserve gratuite est pleine : tes amis ne peuvent plus envoyer de photos (ils peuvent toujours regarder et télécharger, ou passer à l’abonnement). Toi, tu peux continuer, mais chaque Go au-delà de 10 coûte environ 0,03 € par mois.</p>'
-    : pct >= 80 ? `<p class="fr-warn">Attention : il reste ${esc(fmtSize(left))} avant la limite gratuite.</p>` : '';
+  const warn = u.total >= u.free
+    ? '<p class="fr-warn">Tu as dépassé les 10 Go gratuits de Cloudflare : chaque Go en plus coûte environ 0,013 € par mois.</p>'
+    : pct >= 80 ? `<p class="fr-warn">Attention : il reste ${esc(fmtSize(u.free - u.total))} avant la limite gratuite.</p>` : '';
   const row = (p) => `<li data-uid="${esc(p.uid)}">
       <div class="fr-who"><b>${esc(p.name || p.email || 'Abonné')}</b>
         <span class="muted">${esc(PLAN_FR[p.plan] || p.plan || '')}${p.status === 'paused' ? ' · en pause' : ''}${!p.free && !['active', 'trialing'].includes(p.status) ? ` · ${esc(p.status)}` : ''}</span></div>
-      <div class="usage"><div style="width:${Math.min(100, (100 * p.used) / p.quota).toFixed(1)}%;${p.used >= p.quota ? 'background:var(--danger)' : ''}"></div></div>
-      <div class="fr-line"><span class="muted">${esc(fmtSize(p.used))} sur ${esc(fmtSize(p.quota))}</span>
+      ${p.free ? '' : `<div class="usage"><div style="width:${Math.min(100, (100 * p.used) / (p.quota || 1)).toFixed(1)}%;${p.used >= p.quota ? 'background:var(--danger)' : ''}"></div></div>`}
+      <div class="fr-line"><span class="muted">${p.free ? (p.own ? '✓ Son stockage Backblaze est branché' : 'Pas encore branché son stockage') : `${esc(fmtSize(p.used))} sur ${esc(fmtSize(p.quota))}`}</span>
         <span class="fr-btns">
           <button class="btn sm" type="button" data-act="link">Nouveau lien</button>
-          ${p.free ? `<select data-act="quota" aria-label="Espace offert">${QUOTAS.map((g) => `<option value="${g}"${Math.abs(g * 1e9 - p.quota) < 1e6 ? ' selected' : ''}>${String(g).replace('.', ',')} Go</option>`).join('')}</select>
-          <button class="btn sm" type="button" data-act="${p.status === 'paused' ? 'resume' : 'pause'}">${p.status === 'paused' ? 'Réactiver' : 'Pause'}</button>` : ''}
+          ${p.free ? `<button class="btn sm" type="button" data-act="${p.status === 'paused' ? 'resume' : 'pause'}">${p.status === 'paused' ? 'Réactiver' : 'Pause'}</button>` : ''}
         </span></div>
     </li>`;
 
   d.querySelector('#dlgBody').innerHTML = `
     <h2>Espaces de mes amis</h2>
-    <p class="muted fr-intro">Offre un petit espace gratuit à un ami : il a son propre lien secret, ne voit que ses photos, et peut passer à 100 Go pour 1,99 € par mois s’il en veut plus${u.payments ? '' : ' (le paiement s’ouvrira quand Stripe sera branché)'}.</p>
+    <p class="muted fr-intro">Crée un espace pour un ami : il a son propre lien secret et ne voit que ses photos. Ses photos vont dans <b>son</b> stockage gratuit Backblaze (10 Go, il le branche en 5 minutes depuis son espace) : ça ne prend rien sur tes 10 Go. Il peut aussi passer à 100 Go pour 1,99 € par mois${u.payments ? '' : ' (le paiement s’ouvrira quand Stripe sera branché)'}.</p>
     <div class="fr-pool">
-      <div class="fr-pool-top"><b>${esc(fmtSize(u.total))}</b><span class="muted">sur 10 Go gratuits (tout compris)</span></div>
+      <div class="fr-pool-top"><b>${esc(fmtSize(u.total))}</b><span class="muted">sur tes 10 Go gratuits</span></div>
       <div class="usage"><div style="width:${pct.toFixed(1)}%;${pct >= 80 ? 'background:var(--danger)' : ''}"></div></div>
-      <small class="muted">Toi : ${esc(fmtSize(u.owner))} · amis : ${esc(fmtSize(friendsUsed))}${paid.length ? ` · abonnés : ${esc(fmtSize(paid.reduce((s, p) => s + p.used, 0)))}` : ''}. Les envois gratuits s’arrêtent à ${esc(fmtSize(u.stopAt))} pour que tu ne paies jamais rien.</small>
+      <small class="muted">Toi : ${esc(fmtSize(u.owner))}${paid.length ? ` · abonnés payants : ${esc(fmtSize(paid.reduce((s, p) => s + p.used, 0)))}` : ''}. Les amis ne comptent pas : leurs photos sont chez eux.</small>
     </div>
     ${warn}
     <div id="frNew" class="fr-new">
       <input type="text" id="frName" maxlength="40" placeholder="Prénom de l’ami" autocomplete="off" enterkeyhint="done">
-      <select id="frQuota" aria-label="Espace offert">${QUOTAS.map((g) => `<option value="${g}"${g === u.friendQuota / 1e9 ? ' selected' : ''}>${String(g).replace('.', ',')} Go</option>`).join('')}</select>
       <button class="btn primary" type="button" id="frCreate">Créer</button>
     </div>
     ${friends.length ? `<h3 class="us-h">Amis (${friends.length})</h3><ul class="fr-list">${friends.map(row).join('')}</ul>` : '<p class="muted">Aucun ami pour l’instant.</p>'}
@@ -52,7 +47,7 @@ export async function openFriends({ api, dialog, toast, esc, copyText }) {
 
   const reopen = () => openFriends({ api, dialog, toast, esc, copyText });
   const showLink = (title, name, link) => {
-    const text = `Salut ${name} ! Voici ton espace photos Photo + : tes photos et vidéos en qualité originale, rien que pour toi. Ouvre ce lien (et garde-le, c’est ta clé) : ${link}`;
+    const text = `Salut ${name} ! Voici ton espace photos Photo + : tes photos et vidéos en qualité originale, rien que pour toi. Ouvre ce lien (et garde-le, c’est ta clé), puis touche « Mon espace » pour brancher ton stockage gratuit : ${link}`;
     const d2 = dialog(`<h2>${esc(title)}</h2>
       <p>Envoie ce lien à <b>${esc(name)}</b>. Il ne sera plus affiché : copie-le maintenant. Toute personne qui l’a peut voir ses photos.</p>
       <div class="linkrow"><input readonly value="${esc(link)}"><button class="btn" type="button" id="frCopy">Copier</button></div>
@@ -69,7 +64,7 @@ export async function openFriends({ api, dialog, toast, esc, copyText }) {
     const btn = d.querySelector('#frCreate');
     btn.disabled = true;
     try {
-      const r = await api('/api/friends', { method: 'POST', body: { action: 'create', name, quotaGB: Number(d.querySelector('#frQuota').value) } });
+      const r = await api('/api/friends', { method: 'POST', body: { action: 'create', name } });
       showLink(`Espace de ${name} créé ✓`, name, r.link);
     } catch (err) { toast(err.message); btn.disabled = false; }
   };
@@ -89,12 +84,6 @@ export async function openFriends({ api, dialog, toast, esc, copyText }) {
         if (act === 'link') showLink(`Nouveau lien pour ${p.name || 'ce compte'}`, p.name || '', r.link);
         else { toast(act === 'pause' ? 'Espace en pause : lecture seule' : 'Espace réactivé'); reopen(); }
       } catch (err) { toast(err.message); b.disabled = false; }
-    });
-    ul.addEventListener('change', async (e) => {
-      const s = e.target.closest('select[data-act=quota]');
-      if (!s) return;
-      const uid = s.closest('li').dataset.uid;
-      try { await api('/api/friends', { method: 'POST', body: { action: 'quota', uid, quotaGB: Number(s.value) } }); toast('Espace modifié'); reopen(); } catch (err) { toast(err.message); }
     });
   });
 }

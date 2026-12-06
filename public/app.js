@@ -653,7 +653,7 @@ function renderLibrary() {
   const items = S.items;
   const total = items.reduce((s, it) => s + it.s, 0);
   const nVid = items.filter((it) => it.video).length;
-  const usage = S.account ? ` · ${fmtGo(S.account.used)} sur ${fmtGo(S.account.quota)}` : ` · ${fmtSize(total)}`;
+  const usage = S.account && S.account.quota > 0 ? ` · ${fmtGo(S.account.used)} sur ${fmtGo(S.account.quota)}` : ` · ${fmtSize(total)}`;
   setTitle('Photothèque', items.length ? `${plural(items.length - nVid, 'photo')}, ${plural(nVid, 'vidéo')}${usage}` : '');
   if (!items.length) {
     el.innerHTML = `<div class="empty"><h2>Aucune photo pour l’instant</h2><p>${isAdmin() ? 'Appuie sur + ou glisse tes fichiers ici.' : 'Les photos apparaîtront ici.'}</p></div>`;
@@ -1494,9 +1494,10 @@ function showAccountBanner() {
   const free = a && a.plan === 'free';
   const msg = !a ? '' : a.locked
     ? (free ? 'Ton espace est en pause : tu peux regarder et télécharger tes photos, mais plus en ajouter.' : 'Ton abonnement n’est plus actif : ton espace est en lecture seule. Tu peux toujours télécharger tes originaux.')
-    : free && (S.full || a.used >= a.quota) ? `${S.full && S.full.pool ? 'L’espace gratuit partagé est complet.' : `Tes ${fmtGo(a.quota)} gratuits sont pleins.`} Touche ici pour passer à 100 Go (1,99 € par mois).`
-      : a.used >= a.quota ? `Ton espace de ${fmtGo(a.quota)} est plein : supprime des éléments pour pouvoir en ajouter.`
-        : a.used >= a.quota * 0.9 ? `Ton espace est presque plein (${fmtGo(a.used)} sur ${fmtGo(a.quota)}).${free ? ' Touche ici pour passer à 100 Go.' : ''}` : '';
+    : free && !a.storage ? 'Pour envoyer tes photos, branche ton stockage gratuit (10 Go). Touche ici, c’est 5 minutes.'
+      : free ? (S.full ? `Envoi refusé : ${S.full.error || 'ton stockage Backblaze est plein.'}` : '')
+        : a.used >= a.quota ? `Ton espace de ${fmtGo(a.quota)} est plein : supprime des éléments pour pouvoir en ajouter.`
+          : a.used >= a.quota * 0.9 ? `Ton espace est presque plein (${fmtGo(a.used)} sur ${fmtGo(a.quota)}).` : '';
   if (!msg) { if (b) b.remove(); return; }
   if (!b) {
     b = document.createElement('button');
@@ -1556,25 +1557,68 @@ async function showAccount() {
   showAccountBanner();
 }
 
-// Espace gratuit offert par le propriétaire : jauge + passage à l'abonnement 100 Go (même lien, mêmes photos).
+// Espace d'un ami : il branche son propre stockage gratuit (Backblaze B2, 10 Go) ou passe à 100 Go (même lien, mêmes photos).
 async function showFreeAccount(a) {
-  const pct = Math.min(100, (100 * a.used) / a.quota);
-  const d = dialog(`<h2>Mon espace gratuit</h2>
-    <div class="usage"><div style="width:${pct.toFixed(1)}%;${pct > 90 ? 'background:var(--danger)' : ''}"></div></div>
-    <p><b>${fmtGo(a.used)}</b> utilisés sur ${fmtGo(a.quota)} offerts${a.status === 'paused' ? ' · <b>en pause</b> (lecture seule)' : ''}</p>
-    ${S.full && S.full.pool ? '<p class="note">L’espace gratuit partagé entre amis est complet pour le moment : tes photos restent là, mais pour en ajouter il faut passer à l’abonnement.</p>' : ''}
+  let st = a.storage;
+  let used = a.used;
+  try { const r = await api('/api/storage'); st = r.storage; if (st) used = r.used; } catch { /* infos déjà connues */ }
+  const FREE_B2 = 10e9;
+  const paused = a.status === 'paused' ? '<p class="note"><b>Espace en pause</b> : tu peux regarder et télécharger tes photos, mais plus en ajouter.</p>' : '';
+  if (st) {
+    const pct = Math.min(100, (100 * used) / FREE_B2);
+    dialog(`<h2>Mon espace</h2>${paused}
+      <p class="muted">Tes photos sont rangées dans <b>ton propre stockage Backblaze</b>, en qualité originale.</p>
+      <div class="usage"><div style="width:${pct.toFixed(1)}%;${pct > 90 ? 'background:var(--danger)' : ''}"></div></div>
+      <p><b>${fmtGo(used)}</b> utilisés sur les 10 Go gratuits de Backblaze</p>
+      <p class="muted" style="font-size:14px">Bucket « ${esc(st.bucket)} » (${esc(st.region)}), branché le ${esc(F.long.format(new Date(st.connected)))}. Besoin de plus de 10 Go ? Ajoute un moyen de paiement chez Backblaze : environ 0,006 € par Go et par mois au-delà.</p>
+      <div class="row"><button class="btn primary" value="ok">OK</button></div>`);
+    return;
+  }
+  const d = dialog(`<h2>Mon espace</h2>${paused}
     <div class="up-box">
-      <h3>Besoin de plus de place ?</h3>
-      <p>Passe à <b>100 Go</b> : tu gardes ton lien, tes photos et tout le reste.</p>
+      <h3>Mon stockage gratuit · 10 Go</h3>
+      <p>Tes photos vont dans <b>ton propre compte Backblaze</b> (gratuit jusqu’à 10 Go, sans carte bancaire). Compte 5 minutes :</p>
+      <ol class="b2-steps">
+        <li>Crée ton compte sur <a href="https://www.backblaze.com/sign-up/cloud-storage" target="_blank" rel="noopener">backblaze.com</a> et confirme ton e-mail.</li>
+        <li>Dans le menu à gauche : <b>Application Keys</b> → <b>Add a New Application Key</b>.</li>
+        <li>Nom : <code>photoplus</code> · <b>Allow access to Bucket(s)</b> : <i>All</i> · <b>Type of Access</b> : <i>Read and Write</i> → <b>Create New Key</b>.</li>
+        <li>Copie <b>keyID</b> et <b>applicationKey</b> ci-dessous (la seconde n’est montrée qu’une fois).</li>
+      </ol>
+      <label class="field">keyID<input id="b2Id" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label class="field">applicationKey<input id="b2Key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <p class="muted" style="font-size:13px">La clé est gardée chiffrée et sert uniquement à ranger et afficher tes photos. Le site crée tout seul un dossier privé (bucket) dans ton compte.</p>
+      <p class="err" id="b2Err"></p>
+      <button class="btn primary" type="button" id="b2Go">Brancher mon stockage</button>
+    </div>
+    <details class="up-box" id="upBox"><summary><b>Ou bien : 100 Go pour 1,99 € par mois</b>, sans rien installer</summary>
       <div class="plans" role="radiogroup" aria-label="Formule" id="upPlans">
         <button class="plan" type="button" role="radio" aria-checked="true" data-plan="month"><span>Mensuel</span><span class="price">1,99 €<small> / mois</small></span></button>
         <button class="plan" type="button" role="radio" aria-checked="false" data-plan="year" hidden><span>Annuel</span><span class="price">19,99 €<small> / an</small></span></button>
       </div>
       <label class="consent"><input type="checkbox" id="upAccept"> <span>J’accepte les <a href="/cgv.html" target="_blank">conditions générales</a> et la <a href="/confidentialite.html" target="_blank">politique de confidentialité</a>, et je demande l’accès immédiat aux 100 Go, ce qui met fin à mon droit de rétractation de 14 jours.</span></label>
-      <p class="muted" id="upSoon" hidden>Les abonnements ouvrent très bientôt. En attendant, tu peux demander un peu plus de place à la personne qui t’a invité.</p>
+      <p class="muted" id="upSoon" hidden>Les abonnements ouvrent très bientôt.</p>
       <p class="err" id="upErr"></p>
-    </div>
-    <div class="row"><button class="btn" value="no">Fermer</button><button class="btn primary" type="button" id="upGo" disabled>Passer à 100 Go</button></div>`);
+      <button class="btn" type="button" id="upGo" disabled>Passer à 100 Go</button>
+    </details>
+    <div class="row"><button class="btn" value="no">Fermer</button></div>`);
+  const b2Go = d.querySelector('#b2Go');
+  b2Go.onclick = async () => {
+    const keyId = d.querySelector('#b2Id').value.trim();
+    const key = d.querySelector('#b2Key').value.trim();
+    const err = d.querySelector('#b2Err');
+    if (!keyId || !key) { err.textContent = 'Colle le keyID et l’applicationKey.'; return; }
+    b2Go.disabled = true;
+    b2Go.textContent = 'Vérification…';
+    err.textContent = '';
+    try {
+      await api('/api/storage', { method: 'POST', body: { action: 'connect', keyId, key } });
+      S.full = null;
+      await load().catch(() => {});
+      showAccountBanner();
+      toast('Stockage branché ✓ Tu peux envoyer tes photos.');
+      showFreeAccount(S.account || a);
+    } catch (e) { err.textContent = e.message; b2Go.disabled = false; b2Go.textContent = 'Brancher mon stockage'; }
+  };
   let plan = 'month';
   const info = await fetch('/api/checkout').then((r) => r.json()).catch(() => ({ enabled: false, plans: [] }));
   if (!d.open) return;
@@ -1610,9 +1654,9 @@ async function checkFreePool() {
       document.body.appendChild(b);
     }
     b.onclick = () => { b.remove(); openFriendsPanel(); };
-    b.textContent = p.total >= p.stopAt
-      ? `Stockage : ${fmtGo(p.total)} sur 10 Go gratuits. Les envois de tes amis sont bloqués pour que tu restes à 0 €.`
-      : `Stockage : ${fmtGo(p.total)} sur 10 Go gratuits. Touche pour voir qui utilise quoi.`;
+    b.textContent = p.total >= p.free
+      ? `Stockage : ${fmtGo(p.total)}, au-delà des 10 Go gratuits de Cloudflare (environ 0,013 € par Go en plus et par mois).`
+      : `Stockage : ${fmtGo(p.total)} sur 10 Go gratuits.`;
   } catch { /* pas grave */ }
 }
 function openFriendsPanel() {
@@ -2029,7 +2073,7 @@ $('#menuBtn').onclick = (e) => {
     ['map', 'Carte des lieux', ''],
     ['slideshow', 'Diaporama', '▶︎'],
     null,
-    S.account && ['account', S.account.plan === 'free' ? 'Mon espace gratuit' : 'Mon abonnement', S.account ? `${Math.round((100 * S.account.used) / S.account.quota)} %` : ''],
+    S.account && ['account', S.account.plan === 'free' ? 'Mon espace' : 'Mon abonnement', S.account.plan === 'free' ? (S.account.storage ? 'Backblaze' : 'à brancher') : `${Math.round((100 * S.account.used) / S.account.quota)} %`],
     !S.account && isAdmin() && ['friends', 'Espaces de mes amis', ''],
     S.account ? null : false,
     ['links', 'Mes liens de transfert', ''],
