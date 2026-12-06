@@ -1,7 +1,6 @@
 import { handler, send, readJson, BASE_RE, safeName, stamp, stableId } from '../lib/http.js';
 import { head, makeSigner } from '../lib/r2.js';
-import { QUOTA, usedBytes } from '../lib/accounts.js';
-const GB = (n) => `${(n / 1e9).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Go`;
+import { checkRoom } from '../lib/accounts.js';
 
 /**
  * Demande des URL d'envoi direct vers R2 (le fichier ne transite pas par Vercel,
@@ -15,12 +14,9 @@ export default handler(async (req, res, role, ctx) => {
   if (acct) {
     // Abonné : la taille de chaque original est imposée (signée) et le quota vérifié.
     if (list.some((it) => !it.derivedOnly && !(Number(it.size) >= 0))) return send(res, 400, { error: 'Taille du fichier manquante' });
-    const quota = acct.quota || QUOTA;
-    const used = await usedBytes(px);
     const adding = list.reduce((s, it) => s + (it.derivedOnly ? 0 : Number(it.size)), 0);
-    if (used + adding > quota) {
-      return send(res, 413, { error: `Espace plein : ${GB(used)} utilisés sur ${GB(quota)}.`, used, quota });
-    }
+    const full = await checkRoom(acct, px, adding);
+    if (full) return send(res, 413, full);
   }
   const signer = makeSigner({ expires: 12 * 3600 });
   const out = await Promise.all(

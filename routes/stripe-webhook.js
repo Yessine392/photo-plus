@@ -1,6 +1,6 @@
 import { send } from '../lib/http.js';
 import { verifyWebhook } from '../lib/stripe.js';
-import { updateAccount } from '../lib/accounts.js';
+import { updateAccount, accountForUid, FREE_QUOTA, QUOTA } from '../lib/accounts.js';
 import { provisionFromSession } from './welcome.js';
 
 // Webhook Stripe : crée le compte dès que le paiement est validé et suit l'état de l'abonnement
@@ -33,9 +33,16 @@ export default async function webhook(req, res) {
       case 'customer.subscription.updated':
       case 'customer.subscription.deleted': {
         const uid = o.metadata && o.metadata.uid;
-        if (uid) {
+        const status = ev.type.endsWith('deleted') ? 'canceled' : o.status;
+        const cur = uid ? await accountForUid(uid) : null;
+        if (cur && cur.a.free && status === 'incomplete') break; // paiement en cours : on ne touche à rien
+        if (cur && cur.a.free && !['active', 'trialing'].includes(status)) {
+          // Ancien ami gratuit : à la fin de l'abonnement il retrouve son espace gratuit (rien n'est bloqué ni supprimé).
+          await updateAccount(uid, { status: 'active', plan: 'free', quota: cur.a.freeQuota || FREE_QUOTA, subStatus: status, subscription: o.id, cancelAt: null });
+        } else if (uid) {
           await updateAccount(uid, {
-            status: ev.type.endsWith('deleted') ? 'canceled' : o.status,
+            ...(cur && cur.a.free ? { plan: o.metadata.plan || 'month', quota: QUOTA } : {}),
+            status,
             subscription: o.id,
             customer: o.customer,
             cancelAt: o.cancel_at ? new Date(o.cancel_at * 1000).toISOString() : null,

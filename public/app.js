@@ -92,6 +92,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   if (!res.ok) {
     const err = new Error(data.error || `Erreur ${res.status}`);
     err.status = res.status;
+    err.data = data;
     throw err;
   }
   return data;
@@ -1490,10 +1491,12 @@ const STATUS_FR = { active: 'Actif', trialing: 'Période d’essai', past_due: '
 function showAccountBanner() {
   let b = $('#acctBanner');
   const a = S.account;
+  const free = a && a.plan === 'free';
   const msg = !a ? '' : a.locked
-    ? 'Ton abonnement n’est plus actif : ton espace est en lecture seule. Tu peux toujours télécharger tes originaux.'
-    : a.used >= a.quota ? `Ton espace de ${fmtGo(a.quota)} est plein : supprime des éléments pour pouvoir en ajouter.`
-      : a.used >= a.quota * 0.9 ? `Ton espace est presque plein (${fmtGo(a.used)} sur ${fmtGo(a.quota)}).` : '';
+    ? (free ? 'Ton espace est en pause : tu peux regarder et télécharger tes photos, mais plus en ajouter.' : 'Ton abonnement n’est plus actif : ton espace est en lecture seule. Tu peux toujours télécharger tes originaux.')
+    : free && (S.full || a.used >= a.quota) ? `${S.full && S.full.pool ? 'L’espace gratuit partagé est complet.' : `Tes ${fmtGo(a.quota)} gratuits sont pleins.`} Touche ici pour passer à 100 Go (1,99 € par mois).`
+      : a.used >= a.quota ? `Ton espace de ${fmtGo(a.quota)} est plein : supprime des éléments pour pouvoir en ajouter.`
+        : a.used >= a.quota * 0.9 ? `Ton espace est presque plein (${fmtGo(a.used)} sur ${fmtGo(a.quota)}).${free ? ' Touche ici pour passer à 100 Go.' : ''}` : '';
   if (!msg) { if (b) b.remove(); return; }
   if (!b) {
     b = document.createElement('button');
@@ -1538,6 +1541,7 @@ function showSecurity() {
 async function showAccount() {
   let a = S.account;
   try { a = { ...a, ...(await api('/api/account')) }; S.account = a; } catch { /* infos déjà connues */ }
+  if (a.plan === 'free') return showFreeAccount(a);
   const pct = Math.min(100, (100 * a.used) / a.quota);
   const plan = a.plan === 'year' ? 'Annuel · 19,99 €/an' : 'Mensuel · 1,99 €/mois';
   const d = dialog(`<h2>Mon abonnement</h2>
@@ -1550,6 +1554,69 @@ async function showAccount() {
     try { const r = await api('/api/account', { method: 'POST', body: { action: 'portal' } }); location.href = r.url; } catch (e) { toast(`Impossible d’ouvrir l’espace client : ${e.message}`); }
   };
   showAccountBanner();
+}
+
+// Espace gratuit offert par le propriétaire : jauge + passage à l'abonnement 100 Go (même lien, mêmes photos).
+async function showFreeAccount(a) {
+  const pct = Math.min(100, (100 * a.used) / a.quota);
+  const d = dialog(`<h2>Mon espace gratuit</h2>
+    <div class="usage"><div style="width:${pct.toFixed(1)}%;${pct > 90 ? 'background:var(--danger)' : ''}"></div></div>
+    <p><b>${fmtGo(a.used)}</b> utilisés sur ${fmtGo(a.quota)} offerts${a.status === 'paused' ? ' · <b>en pause</b> (lecture seule)' : ''}</p>
+    ${S.full && S.full.pool ? '<p class="note">L’espace gratuit partagé entre amis est complet pour le moment : tes photos restent là, mais pour en ajouter il faut passer à l’abonnement.</p>' : ''}
+    <div class="up-box">
+      <h3>Besoin de plus de place ?</h3>
+      <p>Passe à <b>100 Go</b> : tu gardes ton lien, tes photos et tout le reste.</p>
+      <div class="plans" role="radiogroup" aria-label="Formule" id="upPlans">
+        <button class="plan" type="button" role="radio" aria-checked="true" data-plan="month"><span>Mensuel</span><span class="price">1,99 €<small> / mois</small></span></button>
+        <button class="plan" type="button" role="radio" aria-checked="false" data-plan="year" hidden><span>Annuel</span><span class="price">19,99 €<small> / an</small></span></button>
+      </div>
+      <label class="consent"><input type="checkbox" id="upAccept"> <span>J’accepte les <a href="/cgv.html" target="_blank">conditions générales</a> et la <a href="/confidentialite.html" target="_blank">politique de confidentialité</a>, et je demande l’accès immédiat aux 100 Go, ce qui met fin à mon droit de rétractation de 14 jours.</span></label>
+      <p class="muted" id="upSoon" hidden>Les abonnements ouvrent très bientôt. En attendant, tu peux demander un peu plus de place à la personne qui t’a invité.</p>
+      <p class="err" id="upErr"></p>
+    </div>
+    <div class="row"><button class="btn" value="no">Fermer</button><button class="btn primary" type="button" id="upGo" disabled>Passer à 100 Go</button></div>`);
+  let plan = 'month';
+  const info = await fetch('/api/checkout').then((r) => r.json()).catch(() => ({ enabled: false, plans: [] }));
+  if (!d.open) return;
+  const go = d.querySelector('#upGo');
+  if ((info.plans || []).includes('year')) d.querySelector('[data-plan=year]').hidden = false;
+  d.querySelector('#upSoon').hidden = !!info.enabled;
+  const sync = () => (go.disabled = !info.enabled || !d.querySelector('#upAccept').checked);
+  d.querySelector('#upAccept').onchange = sync;
+  d.querySelector('#upPlans').onclick = (e) => {
+    const b = e.target.closest('[data-plan]');
+    if (!b) return;
+    plan = b.dataset.plan;
+    d.querySelectorAll('[data-plan]').forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+  };
+  go.onclick = async () => {
+    go.disabled = true;
+    try { const r = await api('/api/checkout', { method: 'POST', body: { plan, accept: true } }); location.href = r.url; } catch (e) { d.querySelector('#upErr').textContent = e.message; sync(); }
+  };
+  sync();
+}
+
+// Propriétaire : alerte quand le stockage total approche des 10 Go gratuits.
+async function checkFreePool() {
+  if (S.account || !isAdmin()) return;
+  try {
+    const p = await api('/api/friends?summary=1');
+    if (p.total < p.free * 0.8) return;
+    let b = $('#acctBanner');
+    if (!b) {
+      b = document.createElement('button');
+      b.id = 'acctBanner';
+      b.className = 'acct-banner';
+      document.body.appendChild(b);
+    }
+    b.onclick = () => { b.remove(); openFriendsPanel(); };
+    b.textContent = p.total >= p.stopAt
+      ? `Stockage : ${fmtGo(p.total)} sur 10 Go gratuits. Les envois de tes amis sont bloqués pour que tu restes à 0 €.`
+      : `Stockage : ${fmtGo(p.total)} sur 10 Go gratuits. Touche pour voir qui utilise quoi.`;
+  } catch { /* pas grave */ }
+}
+function openFriendsPanel() {
+  import('./friends.js').then((m) => m.openFriends({ api, dialog, toast, fmtSize, esc, copyText }));
 }
 
 function showLock(msg = '') {
@@ -1651,6 +1718,7 @@ async function boot() {
     if (isAdmin()) {
       await takeSharedFiles();
       fixMissing().then(geocodeMissing);
+      checkFreePool();
     }
   } catch (e) {
     if (e.status === 401) { store.del(KEY_STORE); S.keyMem = null; lock.disable(); showLock('Ce lien n’est pas (ou plus) valide.'); }
@@ -1743,6 +1811,7 @@ function pump() {
         queue.failed++;
         job.li.className = 'fail';
         job.li.querySelector('.s').textContent = e.message;
+        if (e.status === 413 && S.account) { S.full = e.data || { error: e.message }; showAccountBanner(); }
       })
       .finally(() => {
         queue.running--;
@@ -1960,7 +2029,8 @@ $('#menuBtn').onclick = (e) => {
     ['map', 'Carte des lieux', ''],
     ['slideshow', 'Diaporama', '▶︎'],
     null,
-    S.account && ['account', 'Mon abonnement', S.account ? `${Math.round((100 * S.account.used) / S.account.quota)} %` : ''],
+    S.account && ['account', S.account.plan === 'free' ? 'Mon espace gratuit' : 'Mon abonnement', S.account ? `${Math.round((100 * S.account.used) / S.account.quota)} %` : ''],
+    !S.account && isAdmin() && ['friends', 'Espaces de mes amis', ''],
     S.account ? null : false,
     ['links', 'Mes liens de transfert', ''],
     ['export', 'Exporter toute ma photothèque', '⇩'],
@@ -1997,6 +2067,7 @@ $('#menu').addEventListener('click', async (e) => {
   if (act === 'snap') { const { openSnapImport } = await import('./snap.js'); openSnapImport({ dialog, enqueue, toast }); }
   if (act === 'iphone') showIphoneHelp();
   if (act === 'account') showAccount();
+  if (act === 'friends') openFriendsPanel();
   if (act === 'links') showTransfers();
   if (act === 'export') import('./export.js').then((m) => m.openExport({ api, dialog, toast, fmtSize, esc, lib: S.lib, byB: S.byB }));
   if (act === 'security') showSecurity();

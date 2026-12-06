@@ -61,7 +61,7 @@ export default handler(async (req, res, role, ctx) => {
   items.sort((x, y) => (x.b < y.b ? 1 : -1));
   const out = { role, thumb, items };
   if (ctx.acct) {
-    const used = [...originals, ...thumbs, ...previews].reduce((s, o) => s + o.size, 0);
+    const used = [...originals, ...thumbs, ...previews, ...lives].reduce((s, o) => s + o.size, 0);
     out.account = { ...publicAccount(ctx.acct), used, locked: !!ctx.locked };
   }
   send(res, 200, out);
