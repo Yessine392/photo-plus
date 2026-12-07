@@ -115,7 +115,8 @@ async function open(req, res) {
       const a = (lib.albums || []).find((x) => x.id === s.album);
       if (!a) return send(res, 410, { error: 'Cet album n’existe plus.' });
       title = a.name || title;
-      wanted = new Set(a.items);
+      const hid = new Set(lib.hidden || []); // les photos masquées ne sortent jamais par un lien famille
+      wanted = new Set(a.items.filter((b) => !hid.has(b)));
     } else wanted = new Set(s.items);
     const trash = await trashMap(px);
     // Liste en une fois les originaux de l'espace (plus rapide que d'interroger chaque élément).

@@ -10,9 +10,13 @@ const TTL = 2 * 24 * 3600;
 
 export default handler(async (req, res, role, ctx) => {
   const { px } = ctx;
-  const [originals, thumbs, previews, trash, lives, editsTxt] = await Promise.all([
+  const [originals, thumbs, previews, trash, lives, editsTxt, libTxt] = await Promise.all([
     listAll(`${px}o/`), listAll(`${px}t/`), listAll(`${px}p/`), trashMap(px), listAll(`${px}v/`), getText(`${px}state/edits.json`).catch(() => null),
+    role === 'admin' ? null : getText(`${px}state/library.json`).catch(() => null),
   ]);
+  // album « Masqués » : invisible avec le lien consultation (seul le propriétaire le voit, après Face ID)
+  let hidden = new Set();
+  try { hidden = new Set((JSON.parse(libTxt || '{}') || {}).hidden || []); } catch { /* ignoré */ }
   let edits = {};
   try { edits = JSON.parse(editsTxt || '{}') || {}; } catch { edits = {}; }
   // photos animées Android (vidéo extraite à l'envoi) : v/<base>.mp4
@@ -36,6 +40,7 @@ export default handler(async (req, res, role, ctx) => {
     if (purged.has(b)) continue;
     const x = trash.get(b);
     if (x && role !== 'admin') continue; // la corbeille n'est visible que du propriétaire
+    if (hidden.has(b)) continue;
     const item = { b, n: m[2], s: o.size, u: o.lastModified };
     if (x) item.x = x;
     // empreinte MD5 (ETag d'un envoi en une fois) : sert à repérer les doublons

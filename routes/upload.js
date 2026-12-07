@@ -1,11 +1,13 @@
 import { handler, send, readJson, BASE_RE, safeName, stamp, stableId } from '../lib/http.js';
 import { head, makeSigner } from '../lib/r2.js';
+import { initMultipart, partSizeFor } from '../lib/multipart.js';
 import { checkRoom } from '../lib/accounts.js';
 
 /**
  * Demande des URL d'envoi direct vers R2 (le fichier ne transite pas par Vercel,
  * donc aucune limite de taille côté Vercel et aucune recompression).
- * Corps : { items: [{ name, size?, date?, b?, derivedOnly? }] }
+ * Corps : { items: [{ name, size?, date?, b?, derivedOnly?, multipart?, type? }] }
+ * Gros fichiers (multipart: true) : envoi en morceaux qui peut reprendre après une coupure (voir routes/multipart.js).
  */
 export default handler(async (req, res, role, ctx) => {
   const { px, acct } = ctx;
@@ -39,7 +41,10 @@ export default handler(async (req, res, role, ctx) => {
       }
       if (!BASE_RE.test(b || '')) return { error: 'Identifiant invalide' };
       const r = { b, key };
-      if (!it.derivedOnly) r.o = signer.presign('PUT', key, acct ? { headers: { 'content-length': Number(it.size) } } : {});
+      if (!it.derivedOnly && it.multipart) {
+        r.uploadId = await initMultipart(key, it.type);
+        r.partSize = partSizeFor(Number(it.size) || 0);
+      } else if (!it.derivedOnly) r.o = signer.presign('PUT', key, acct ? { headers: { 'content-length': Number(it.size) } } : {});
       r.t = signer.presign('PUT', `${px}t/${b}.jpg`);
       r.p = signer.presign('PUT', `${px}p/${b}.jpg`);
       r.m = signer.presign('PUT', `${px}m/${b}.json`);

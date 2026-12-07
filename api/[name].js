@@ -1,8 +1,10 @@
 // Une seule fonction Vercel pour toute l'API (le plan gratuit en autorise 12) : /api/<nom> → routes/<nom>.js
 const ROUTES = {
   'account': () => import('../routes/account.js'),
+  'backup': () => import('../routes/backup.js'),
   'checkout': () => import('../routes/checkout.js'),
   'comments': () => import('../routes/comments.js'),
+  'daily': () => import('../routes/daily.js'),
   'delete': () => import('../routes/delete.js'),
   'export': () => import('../routes/export.js'),
   'friends': () => import('../routes/friends.js'),
@@ -11,6 +13,7 @@ const ROUTES = {
   'meta': () => import('../routes/meta.js'),
   'move': () => import('../routes/move.js'),
   'share': () => import('../routes/share.js'),
+  'multipart': () => import('../routes/multipart.js'),
   'push': () => import('../routes/push.js'),
   'shortcut': () => import('../routes/shortcut.js'),
   'state': () => import('../routes/state.js'),

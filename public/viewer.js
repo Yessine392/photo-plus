@@ -545,7 +545,8 @@ export function createViewer(ctx) {
       const placeTxt = p ? [p.c, p.r, p.p].filter((v, i, a) => v && a.indexOf(v) === i).join(', ') : '';
       info.querySelector('.v-head').innerHTML = `
         <h3>${esc(d ? cap(F.long.format(d)) : 'Date inconnue')}</h3>
-        <div class="when">${esc([d && F.time.format(d), placeTxt].filter(Boolean).join(' · '))}${meta.dateSource && meta.dateSource !== 'exif' ? ` <br><small>Date lue depuis : ${esc(DATE_SOURCES[meta.dateSource] || meta.dateSource)}</small>` : ''}</div>
+        <div class="when">${esc([d && F.time.format(d), placeTxt].filter(Boolean).join(' · '))}${it.fixed ? ' <br><small>Date ou lieu corrigé à la main</small>' : meta.dateSource && meta.dateSource !== 'exif' ? ` <br><small>Date lue depuis : ${esc(DATE_SOURCES[meta.dateSource] || meta.dateSource)}</small>` : ''}</div>
+        ${ctx.onFix && isAdmin() && !it.x ? '<button class="linkbtn v-fix" data-v="fix">Corriger la date ou le lieu</button>' : ''}
 `;
       info.querySelector('.v-meta').innerHTML = `
         ${g ? miniMap(g) : ''}
@@ -604,6 +605,7 @@ export function createViewer(ctx) {
       case 'download': ctx.onDownload(it); break;
       case 'album': ctx.onAlbum(it); break;
       case 'map': ctx.onMap(it); break;
+      case 'fix': ctx.onFix(it); break;
       case 'fav': {
         const on = !isFav(it.b);
         b.classList.toggle('on', on);

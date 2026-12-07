@@ -2,9 +2,13 @@ import { handler, send, readJson } from '../lib/http.js';
 import { getWithEtag, putText } from '../lib/r2.js';
 
 // Petits fichiers d'état partagés entre appareils :
-//  library : favoris et albums      places : noms des lieux (géocodage inverse mis en cache)
-const NAMES = { library: 'state/library.json', places: 'state/places.json' };
-const MAX = 2 * 1024 * 1024;
+//  library : favoris, albums, photos masquées, dates et lieux corrigés
+//  places  : noms des lieux (géocodage inverse mis en cache)
+//  ai      : analyse faite sur l'appareil (mots-clés de la recherche par contenu, netteté, empreintes visuelles)
+//  people  : personnes reconnues (visages regroupés sur l'appareil, prénoms donnés)
+const NAMES = { library: 'state/library.json', places: 'state/places.json', ai: 'state/ai.json', people: 'state/people.json' };
+const MB = 1024 * 1024;
+const MAXES = { ai: 12 * MB, people: 8 * MB };
 
 export default handler(async (req, res, role, { px }) => {
   const name = new URL(req.url, 'http://x').searchParams.get('name');
@@ -19,7 +23,7 @@ export default handler(async (req, res, role, { px }) => {
   if (role !== 'admin') return send(res, 403, { error: 'Accès en lecture seule' });
   const { data, etag } = await readJson(req);
   const body = JSON.stringify(data ?? {});
-  if (body.length > MAX) return send(res, 413, { error: 'État trop volumineux' });
+  if (body.length > (MAXES[name] || 2 * MB)) return send(res, 413, { error: 'État trop volumineux' });
   try {
     const newEtag = await putText(key, body, etag ? { ifMatch: etag } : { ifNoneMatch: '*' });
     send(res, 200, { etag: newEtag });

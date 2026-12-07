@@ -16,7 +16,7 @@ function loadJs(src) {
     document.head.appendChild(s);
   });
 }
-function loadLeaflet() {
+export function loadLeaflet() {
   if (!loading) {
     loadCss('/vendor/leaflet/leaflet.css');
     loadCss('/vendor/leaflet/MarkerCluster.css');

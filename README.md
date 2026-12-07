@@ -41,6 +41,23 @@ Favoris et albums sont dans `state/library.json`, les commentaires dans `state/c
 - **Album partagé en famille** : bouton dans un album ; lien en lecture seule sans date de fin, dont le contenu suit l'album (`share/<id>.json` avec `album`).
 - **Sauvegarde automatique de l'iPhone** : automatisation Raccourcis quotidienne (⋯ → Sauvegarde automatique), les fichiers déjà envoyés sont ignorés (`exists`).
 
+## Analyse sur l'appareil, ménage, masqués, hors ligne, films
+
+Tout tourne **dans le navigateur** : aucune photo n'est envoyée à un service d'IA, coût 0 €.
+
+- **Analyse sur cet appareil** (Albums → Utilitaires, ou menu ⋯) : chaque vignette est regardée une fois. Résultats (petits) dans `state/ai.json` et `state/people.json`, partagés entre tous tes appareils. Option « analyser les nouvelles photos à chaque ouverture ».
+  - **Recherche par contenu** : modèle CLIP (`Xenova/clip-vit-base-patch32`, ~150 Mo téléchargés une fois depuis Hugging Face puis gardés par le navigateur) ; chaque photo reçoit jusqu'à 3 mots-clés parmi ~150 (`public/labels.js` : plage, chien, gâteau, neige…), cherchables partout, même sur téléphone.
+  - **Personnes** : visages repérés et regroupés avec face-api (modèles servis par le site, `public/vendor/ai/face-model/`). Donner le même prénom à deux groupes les fusionne ; « Ce n'est pas … » retire une photo.
+  - Moteurs construits par `node scripts/build-ai.mjs` (voir l'en-tête du script) dans `public/vendor/ai/`.
+- **Grand ménage** : rafales et photos presque identiques (la meilleure est gardée), photos floues, très sombres, vieilles captures d'écran, plus grosses vidéos. Rien n'est supprimé sans validation (corbeille 30 jours) ; favoris, albums et photos commentées ne sont jamais proposés.
+- **Corriger la date ou le lieu** (sélection → ⋯, ou « Corriger » dans les infos d'une photo) : date précise, décalage (fuseau horaire), lieu choisi sur la carte. Les originaux ne sont pas touchés : corrections dans `state/library.json` (`fix`), annulables.
+- **Masqués** (sélection → ⋯ → Masquer) : retirés de la photothèque, des souvenirs, de la recherche, du lien consultation et des liens famille ; l'album s'ouvre après Face ID (`state/library.json` → `hidden`).
+- **Envois qui reprennent** : au-delà de 48 Mo, envoi en morceaux de 16 Mo (`/api/multipart`, état dans IndexedDB). Coupure réseau : seuls les morceaux manquants repartent ; page fermée : ajouter à nouveau le même fichier reprend où il en était. Le CORS du stockage doit exposer `ETag` (déjà le cas, voir plus bas).
+- **Hors ligne** : l'app et la dernière liste restent disponibles sans réseau ; dans Favoris ou un album, « ⬇︎ Hors ligne » garde les aperçus sur l'appareil (`sw.js`, cache `photoplus-offline-v1`). « Oublier le lien sur cet appareil » efface ces copies.
+- **Films souvenirs** (🎬 dans un souvenir, un album, une sélection, ou sur un lien famille) : fondus, zoom lent, titre, musique composée en direct par le navigateur (ou ta musique), et « Enregistrer la vidéo » (MP4 ou WebM) pour la partager.
+- **« Ce jour-là » chaque matin** : tâche Vercel Cron quotidienne (`/api/daily`, 8 h Paris, voir `vercel.json`) qui envoie une notification s'il y a des photos du même jour les années passées (désactivable par appareil dans ⋯ → Notifications). Variable facultative `CRON_SECRET` pour que seul Vercel puisse l'appeler.
+- **Santé de la copie de secours** (⋯ → Copie de secours) : le workflow GitHub envoie un compte rendu à `/api/backup` après chaque nuit (secret GitHub `BACKUP_REPORT_TOKEN`, valeur affichée sur le site ; il ne donne accès à aucune photo). Voyant vert/rouge, historique, et notification si une copie échoue ou n'a pas eu lieu depuis 2 jours.
+
 ## Copie de secours chez un autre hébergeur
 
 `.github/workflows/backup.yml` copie chaque nuit tout le bucket R2 vers **Backblaze B2**, chiffré par rclone crypt (contenu et noms). Secrets GitHub à créer : `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `B2_KEY_ID`, `B2_APP_KEY`, `B2_BUCKET`, `BACKUP_PASSWORD`, `BACKUP_SALT`. Sur le bucket B2 (région EU), régler le cycle de vie sur « garder les versions précédentes 30 jours ».

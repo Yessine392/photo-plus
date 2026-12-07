@@ -1,7 +1,19 @@
 // Service worker : rend le site installable et reçoit les fichiers partagés depuis Android
 // (menu Partager → Photo +). Les fichiers sont gardés dans IndexedDB puis envoyés par la page.
-self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+// Mode hors ligne : l'app elle-même, la dernière liste de photos et les albums choisis (« ⬇︎ Hors ligne »)
+// restent consultables sans réseau. Les aperçus hors ligne sont rangés par app.js dans le cache OFFLINE.
+const SHELL = 'photoplus-shell-v1';
+const DATA = 'photoplus-data-v1';
+const OFFLINE = 'photoplus-offline-v1';
+const CORE = ['/', '/style.css', '/app.js', '/viewer.js', '/media.js', '/lock.js', '/analyze.js', '/labels.js', '/resumable.js', '/vendor/exifr.js', '/icon.svg', '/icon-192.png', '/manifest.webmanifest'];
+self.addEventListener('install', (e) => {
+  self.skipWaiting();
+  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(CORE)).catch(() => {}));
+});
+self.addEventListener('activate', (e) => e.waitUntil((async () => {
+  for (const k of await caches.keys()) if (/^photoplus-(shell|data)-/.test(k) && ![SHELL, DATA].includes(k)) await caches.delete(k);
+  await self.clients.claim();
+})()));
 
 function saveFiles(files) {
   return new Promise((resolve, reject) => {
@@ -18,9 +30,57 @@ function saveFiles(files) {
   });
 }
 
+// Réponses de l'API gardées pour le hors ligne (lecture seule)
+const API_CACHED = /^\/api\/(list|meta|comments|state)$/;
+const THUMB = /\/t\/(\d{8}-\d{6}_[a-z0-9]{16})\.jpg$/;
+
+async function networkFirst(req, cacheName, key = req) {
+  try {
+    const res = await fetch(req);
+    if (res.ok) { const c = await caches.open(cacheName); c.put(key, res.clone()).catch(() => {}); }
+    return res;
+  } catch (e) {
+    const hit = await caches.match(key, { ignoreSearch: cacheName === SHELL });
+    if (hit) return hit;
+    throw e;
+  }
+}
+
 self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
-  if (event.request.method === 'POST' && url.origin === location.origin && url.pathname === '/partage') {
+  const req = event.request;
+  const url = new URL(req.url);
+  if (req.method === 'GET' && !req.headers.has('range')) {
+    if (url.origin === location.origin) {
+      if (url.pathname.startsWith('/offline/')) {
+        event.respondWith(caches.open(OFFLINE).then((c) => c.match(url.pathname)).then((r) => r || new Response('', { status: 404 })));
+        return;
+      }
+      if (API_CACHED.test(url.pathname)) {
+        // la clé d'accès change la réponse : on la met dans la clé du cache (empreinte, pas la clé elle-même)
+        event.respondWith((async () => {
+          const auth = req.headers.get('authorization') || '';
+          const h = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(auth))).slice(0, 8), (x) => x.toString(16).padStart(2, '0')).join('');
+          return networkFirst(req, DATA, `${url.pathname}${url.search}${url.search ? '&' : '?'}__k=${h}`);
+        })());
+        return;
+      }
+      if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/vendor/ai/')) return;
+      event.respondWith(networkFirst(req, SHELL, req.mode === 'navigate' ? '/' : req));
+      return;
+    }
+    const m = THUMB.exec(url.pathname);
+    if (m) {
+      // vignette du stockage : réseau d'abord, sinon la copie hors ligne
+      event.respondWith(fetch(req).catch(async (e) => {
+        const hit = await caches.open(OFFLINE).then((c) => c.match(`/offline/t/${m[1]}`));
+        if (hit) return hit;
+        throw e;
+      }));
+      return;
+    }
+    return;
+  }
+  if (req.method === 'POST' && url.origin === location.origin && url.pathname === '/partage') {
     event.respondWith((async () => {
       const form = await event.request.formData();
       const files = form.getAll('media').filter((f) => f && typeof f === 'object' && f.size);
