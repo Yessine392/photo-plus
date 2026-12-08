@@ -96,7 +96,7 @@ export function createAnalyzer({ api, getItems, thumbUrl, onChange = () => {} })
   const dirty = { ai: false, people: false };
 
   async function load() {
-    const [a, p] = await Promise.all([api('/api/state?name=ai').catch(() => ({})), api('/api/state?name=people').catch(() => ({}))]);
+    const [a, p] = await Promise.all([api('/api/state?s=ai').catch(() => ({})), api('/api/state?s=people').catch(() => ({}))]);
     if (a.data && a.data.v === 1) A.ai = { q: {}, t: {}, ...a.data };
     if (A.ai.lv !== LABELS_V) { A.ai.t = {}; A.ai.lv = LABELS_V; }
     A.aiEtag = a.etag || null;
@@ -121,14 +121,14 @@ export function createAnalyzer({ api, getItems, thumbUrl, onChange = () => {} })
     const key = name === 'ai' ? 'ai' : 'people';
     for (let i = 0; i < 4; i++) {
       try {
-        const r = await api(`/api/state?name=${key}`, { method: 'PUT', body: { data: A[key], etag: A[key + 'Etag'] } });
+        const r = await api(`/api/state?s=${key}`, { method: 'PUT', body: { data: A[key], etag: A[key + 'Etag'] } });
         A[key + 'Etag'] = r.etag;
         dirty[key] = false;
         if (A[key].removed) delete A[key].removed;
         return;
       } catch (e) {
         if (e.status !== 409) throw e;
-        const r = await api(`/api/state?name=${key}`);
+        const r = await api(`/api/state?s=${key}`);
         A[key] = mergers[key](r.data || {}, A[key]);
         A[key + 'Etag'] = r.etag;
       }
