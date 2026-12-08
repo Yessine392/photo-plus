@@ -11,7 +11,9 @@ const MB = 1024 * 1024;
 const MAXES = { ai: 12 * MB, people: 8 * MB };
 
 export default handler(async (req, res, role, { px }) => {
-  const name = new URL(req.url, 'http://x').searchParams.get('name');
+  // « s » : sur Vercel, le paramètre « name » de l'adresse est écrasé par celui de la route api/[name].js
+  const sp = new URL(req.url, 'http://x').searchParams;
+  const name = [sp.get('s'), ...sp.getAll('name')].find((v) => v && Object.hasOwn(NAMES, v));
   const key = NAMES[name] && px + NAMES[name];
   if (!key) return send(res, 400, { error: 'État inconnu' });
   if (req.method === 'GET') {

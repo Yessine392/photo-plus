@@ -219,7 +219,7 @@ function setLib(data, etag) {
   if (S.items.length || S.hiddenItems.length) applyLib();
 }
 async function loadLib() {
-  const r = await api('/api/state?name=library');
+  const r = await api('/api/state?s=library');
   setLib(r.data, r.etag);
 }
 async function mutateLib(fn) {
@@ -227,9 +227,9 @@ async function mutateLib(fn) {
     const draft = JSON.parse(JSON.stringify(S.lib));
     fn(draft);
     try {
-      const r = await api('/api/state?name=library', { method: 'PUT', body: { data: draft, etag: S.libEtag } });
+      const r = await api('/api/state?s=library', { method: 'PUT', body: { data: draft, etag: S.libEtag } });
       setLib(draft, r.etag);
-      api('/api/state?name=library').catch(() => {}); // met à jour la copie hors ligne (sw.js)
+      api('/api/state?s=library').catch(() => {}); // met à jour la copie hors ligne (sw.js)
       return;
     } catch (e) {
       if (e.status !== 409) throw e;
@@ -434,7 +434,7 @@ async function addToAlbum(bs) {
 // Lieux (géocodage inverse, mis en cache dans state/places.json)
 // ---------------------------------------------------------------------------------------
 async function loadPlaces() {
-  const r = await api('/api/state?name=places');
+  const r = await api('/api/state?s=places');
   S.places = (r.data && r.data.cells) || {};
   S.placesEtag = r.etag;
 }
@@ -470,7 +470,7 @@ async function geocodeMissing() {
 async function savePlaces() {
   for (let i = 0; i < 3; i++) {
     try {
-      const r = await api('/api/state?name=places', { method: 'PUT', body: { data: { cells: S.places }, etag: S.placesEtag } });
+      const r = await api('/api/state?s=places', { method: 'PUT', body: { data: { cells: S.places }, etag: S.placesEtag } });
       S.placesEtag = r.etag;
       return;
     } catch (e) {
