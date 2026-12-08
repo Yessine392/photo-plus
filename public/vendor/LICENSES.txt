@@ -3,3 +3,10 @@ heic2any 0.0.4 — MIT — https://github.com/alexcorvi/heic2any (contient libhe
 @zip.js/zip.js 2.24.0 — BSD-3-Clause — https://github.com/gildas-lormeau/zip.js
 leaflet 1.9.4 — BSD-2-Clause — https://leafletjs.com
 leaflet.markercluster 1.5.3 — MIT — https://github.com/Leaflet/Leaflet.markercluster
+
+
+--- public/vendor/ai/ ---
+clip-worker.js : construit avec @huggingface/transformers 4.3.2 (Apache-2.0, https://github.com/huggingface/transformers.js) et onnxruntime-web (MIT, https://github.com/microsoft/onnxruntime).
+ort-wasm-simd-threaded.* : onnxruntime-web (MIT, Microsoft).
+face-api.esm.js et face-model/ : @vladmandic/face-api 1.7.15 (MIT, https://github.com/vladmandic/face-api), inclut TensorFlow.js (Apache-2.0).
+Modèle CLIP (téléchargé par le navigateur, non inclus) : Xenova/clip-vit-base-patch32 (MIT, OpenAI CLIP).

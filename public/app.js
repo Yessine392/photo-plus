@@ -1,6 +1,8 @@
 import { analyze, derivatives, videoFrame, isVideoName, ext, localIso, motionVideo } from './media.js';
 import { createViewer } from './viewer.js';
 import * as lock from './lock.js';
+import { createAnalyzer, hamming } from './analyze.js';
+import { BIG, uploadResumable, pending as pendingUploads, forgetAll as forgetUploads } from './resumable.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -21,6 +23,7 @@ const store = {
 const S = {
   key: null, role: null, thumb: null, account: null,
   items: [], byB: new Map(), trash: [],
+  hiddenItems: [],                  // album « Masqués » (state/library.json → hidden)
   meta: {},                         // index compact par base
   lib: { favorites: [], albums: [] }, libEtag: null, favs: new Set(),
   places: {}, placesEtag: null,
@@ -141,11 +144,19 @@ export function placeOf(it) {
 }
 const placeName = (p) => (p ? p.c || p.r || p.p : '');
 
+// Date ou lieu corrigés à la main (state/library.json → fix) : l'original n'est jamais modifié.
+const fixOf = (b) => (S.lib.fix && S.lib.fix[b]) || null;
+const stampOfIso = (iso) => String(iso).replace(/\D/g, '').slice(0, 14).replace(/^(\d{8})(\d{6})$/, '$1-$2');
 function enrich(it) {
-  it.d = baseDate(it.b);
+  const fx = fixOf(it.b);
+  it.d = fx && fx.d ? new Date(fx.d) : baseDate(it.b);
+  if (it.d && isNaN(it.d)) it.d = baseDate(it.b);
+  it.k = fx && fx.d ? stampOfIso(fx.d) + it.b.slice(15) : it.b; // clé de tri (date affichée)
   it.video = isVideoName(it.n);
   it.ext = ext(it.n);
   it.m = S.meta[it.b] || null;
+  if (fx && 'g' in fx) { it.m = { ...(it.m || {}) }; if (fx.g) it.m.g = fx.g; else delete it.m.g; }
+  it.fixed = !!fx;
   it.raw = ['dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'rw2'].includes(it.ext);
   const on = (it.m && it.m.on) || it.n;
   it.shot = /screenshot|capture d.?écran|^img_\d+\.png$|screen ?shot|screen_recording|enregistrement de l.?écran/i.test(on)
@@ -156,9 +167,22 @@ function enrich(it) {
 }
 
 function indexItems() {
-  S.byB = new Map([...S.items, ...(S.liveVids || [])].map((it) => [it.b, it]));
+  S.byB = new Map([...S.items, ...S.hiddenItems, ...(S.liveVids || [])].map((it) => [it.b, it]));
   S.items.forEach(enrich);
+  S.hiddenItems.forEach(enrich);
   S.trash.forEach(enrich);
+}
+/** Applique favoris/masqués/corrections après chaque lecture de state/library.json. */
+function applyLib() {
+  const hid = new Set(S.lib.hidden || []);
+  const all = [...S.items, ...S.hiddenItems];
+  S.items = all.filter((it) => !hid.has(it.b));
+  S.hiddenItems = all.filter((it) => hid.has(it.b));
+  indexItems();
+  S.items.sort(byDateDesc);
+  S.hiddenItems.sort(byDateDesc);
+  S._stv = (S._stv || 0) + 1;
+  libraryDirty = true;
 }
 /**
  * Live Photos iPhone : la photo (IMG_1234.HEIC) et sa courte vidéo (IMG_1234.MOV) sont deux fichiers.
@@ -189,9 +213,10 @@ const withLive = (bs) => { const out = new Set(bs); for (const b of bs) { const 
 // Favoris & albums (fichier partagé state/library.json)
 // ---------------------------------------------------------------------------------------
 function setLib(data, etag) {
-  S.lib = { favorites: [], albums: [], ...(data || {}) };
+  S.lib = { favorites: [], albums: [], hidden: [], fix: {}, ...(data || {}) };
   S.libEtag = etag;
   S.favs = new Set(S.lib.favorites);
+  if (S.items.length || S.hiddenItems.length) applyLib();
 }
 async function loadLib() {
   const r = await api('/api/state?name=library');
@@ -204,6 +229,7 @@ async function mutateLib(fn) {
     try {
       const r = await api('/api/state?name=library', { method: 'PUT', body: { data: draft, etag: S.libEtag } });
       setLib(draft, r.etag);
+      api('/api/state?name=library').catch(() => {}); // met à jour la copie hors ligne (sw.js)
       return;
     } catch (e) {
       if (e.status !== 409) throw e;
@@ -242,7 +268,7 @@ function activity() {
   return out.sort((a, b) => (a.at < b.at ? 1 : -1));
 }
 const unseenActivity = () => { const seen = store.get(ACT_STORE) || ''; return activity().filter((c) => c.at > seen).length; };
-function updateActivityDot() { $('#menuBtn').classList.toggle('dot', isAdmin() && unseenActivity() > 0); }
+function updateActivityDot() { $('#menuBtn').classList.toggle('dot', isAdmin() && (unseenActivity() > 0 || !!S.backupBad)); }
 function isMine(c) {
   if (isAdmin()) return !c.guest;
   const me = (store.get(NAME_STORE) || '').toLowerCase();
@@ -309,7 +335,10 @@ async function showNotifications() {
   } else if (st.perm === 'denied') {
     body = '<p>Les notifications sont bloquées pour ce site dans les réglages du navigateur. Autorise-les puis reviens ici.</p>';
   } else {
-    body = `<p>${st.sub ? '✅ Cet appareil reçoit une notification quand quelqu’un de ta famille commente ou réagit à une photo.' : 'Reçois une notification sur cet appareil quand quelqu’un de ta famille commente ou réagit à une photo.'}</p>`;
+    let daily = true;
+    if (st.sub) { try { const r = await api(`/api/push?endpoint=${encodeURIComponent(st.sub.endpoint)}`); daily = r.daily !== false; } catch { /* inconnu */ } }
+    body = `<p>${st.sub ? '✅ Cet appareil reçoit une notification quand quelqu’un de ta famille commente ou réagit à une photo.' : 'Reçois une notification sur cet appareil quand quelqu’un de ta famille commente ou réagit à une photo.'}</p>
+      ${S.account ? '' : `<label class="ai-rows" style="display:block"><input type="checkbox" id="nDaily" ${daily ? 'checked' : ''}> Chaque matin, « Ce jour-là » : les photos prises le même jour les années passées</label>`}`;
   }
   const d = dialog(`<h2>Notifications</h2>${body}<div class="row">
     ${st.supported && st.perm !== 'denied' ? (st.sub ? '<button class="btn" type="button" id="nOff">Désactiver</button><button class="btn" type="button" id="nTest">Envoyer un essai</button>' : '<button class="btn primary" type="button" id="nOn">Activer sur cet appareil</button>') : ''}
@@ -323,13 +352,17 @@ async function showNotifications() {
       if (await Notification.requestPermission() !== 'granted') throw new Error('Autorisation refusée');
       const { publicKey } = await api('/api/push');
       const sub = await st.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(publicKey) });
-      await api('/api/push', { method: 'POST', body: { sub: sub.toJSON(), test: true, device: ios ? 'iPhone' : navigator.platform || '' } });
+      await api('/api/push', { method: 'POST', body: { sub: sub.toJSON(), test: true, device: ios ? 'iPhone' : navigator.platform || '', daily: d.querySelector('#nDaily') ? d.querySelector('#nDaily').checked : true } });
       toast('Notifications activées : un essai vient d’être envoyé');
       d.close();
     } catch (err) { toast(`Échec : ${err.message}`); on.disabled = false; }
   };
   if (test) test.onclick = async () => {
     try { await api('/api/push', { method: 'POST', body: { sub: st.sub.toJSON(), test: true } }); toast('Essai envoyé'); } catch (err) { toast(`Échec : ${err.message}`); }
+  };
+  const dl = d.querySelector('#nDaily');
+  if (dl && st.sub) dl.onchange = async () => {
+    try { await api('/api/push', { method: 'POST', body: { sub: st.sub.toJSON(), daily: dl.checked } }); toast(dl.checked ? '« Ce jour-là » activé sur cet appareil' : '« Ce jour-là » désactivé sur cet appareil'); } catch (err) { toast(`Échec : ${err.message}`); }
   };
   if (off) off.onclick = async () => {
     try {
@@ -452,7 +485,7 @@ async function savePlaces() {
 // ---------------------------------------------------------------------------------------
 // Rendu : tuiles et grilles
 // ---------------------------------------------------------------------------------------
-const byDateDesc = (a, b) => (a.b < b.b ? 1 : -1);
+const byDateDesc = (a, b) => ((a.k || a.b) < (b.k || b.b) ? 1 : -1);
 const HEART = '<svg class="fav" viewBox="0 0 24 24"><path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z" fill="currentColor"/></svg>';
 
 const BUBBLE = '<svg class="cm" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" fill="currentColor"/></svg>';
@@ -577,6 +610,13 @@ function renderSub() {
   el.innerHTML = '';
   if (sub.dups) {
     renderDups(el);
+  } else if (sub.clean) {
+    renderClean(el);
+  } else if (sub.people) {
+    const people = personsList();
+    setTitle('Personnes', plural(people.length, 'personne'));
+    el.innerHTML = `<div class="people-grid">${people.map(personHtml).join('')}</div>`;
+    el.onclick = (e) => { const a = e.target.closest('[data-album]')?.dataset.album; if (a && a.startsWith('__person:')) openPerson(a.slice(9)); };
   } else if (sub.map) {
     setTitle(sub.title, '');
     import('./map.js').then(({ openMap }) => openMap(el, { items: sub.items(), thumbUrl, openViewer, center: sub.center }));
@@ -589,12 +629,24 @@ function renderSub() {
     const imgs = list.filter((it) => !it.video && thumbUrl(it));
     if (imgs.length > 1) head.insertAdjacentHTML('beforeend', '<button class="chip" data-act="slideshow">▶︎ Diaporama</button>');
     if (sub.trash && list.length) head.insertAdjacentHTML('beforeend', '<button class="chip" data-act="restoreall">Tout récupérer</button><button class="chip" data-act="purgeall" style="color:var(--danger)">Tout effacer</button>');
+    if (imgs.length > 2) head.insertAdjacentHTML('beforeend', '<button class="chip" data-act="film">🎬 Film</button>');
     if (sub.album && isAdmin()) head.insertAdjacentHTML('beforeend', '<button class="chip primary" data-act="family">Partager en famille</button><button class="chip" data-act="rename">Renommer</button><button class="chip" data-act="delalbum" style="color:var(--danger)">Supprimer l’album</button>');
+    if (sub.offlineId) head.insertAdjacentHTML('beforeend', `<button class="chip${offlineOn(sub.offlineId) ? ' primary' : ''}" data-act="offline">${offlineOn(sub.offlineId) ? '✓ Hors ligne' : '⬇︎ Hors ligne'}</button>`);
+    if (sub.person && isAdmin()) head.insertAdjacentHTML('beforeend', `<button class="chip primary" data-act="pname">${sub.person.name ? 'Renommer' : 'Donner un prénom'}</button><button class="chip" data-act="pforget" style="color:var(--danger)">Oublier ce visage</button>`);
     el.appendChild(head);
     head.addEventListener('click', async (e) => {
       const act = e.target.closest('[data-act]')?.dataset.act;
       if (act === 'slideshow') openViewer(imgs, 0, { slideshow: true });
       if (act === 'family') shareAlbumFamily(sub.album);
+      if (act === 'film') openFilm(imgs, sub.title);
+      if (act === 'offline') toggleOffline(sub.offlineId, sub.items, sub.title).then(() => renderSub());
+      if (act === 'pname') {
+        const name = await prompt2(sub.person.name ? 'Renommer' : 'Qui est-ce ?', sub.person.name || '', 'OK');
+        if (name != null) { try { await AI.renamePerson(sub.person.id, name); const p = AI.A.people.persons.find((x) => x.id === sub.person.id) || AI.A.people.persons.find((x) => x.name && x.name.toLowerCase() === name.toLowerCase()); if (p) { sub.person = p; sub.title = p.name || 'Sans nom'; } renderSub(); } catch (err) { toast(err.message); } }
+      }
+      if (act === 'pforget' && await ask('Oublier ce visage ?', 'La personne disparaît de « Personnes ». Les photos restent dans ta photothèque.', 'Oublier')) {
+        try { await AI.forgetPerson(sub.person.id); history.back(); } catch (err) { toast(err.message); }
+      }
       if (act === 'restoreall') restoreItems(list.map((it) => it.b)).catch((err) => toast(err.message));
       if (act === 'purgeall' && await ask('Tout effacer définitivement ?', `${plural(list.length, 'élément sera effacé', 'éléments seront effacés')} du stockage. Cette action est irréversible.`, 'Tout effacer')) purgeItems(list.map((it) => it.b)).catch((err) => toast(err.message));
       if (act === 'rename') {
@@ -891,6 +943,9 @@ const ICONS = {
   map: '<svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="10" r="2.3" fill="currentColor"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   album: '<svg viewBox="0 0 24 24"><rect x="4" y="7" width="13" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4h9.5A2.5 2.5 0 0 1 20 6.5V16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  hidden: '<svg viewBox="0 0 24 24"><path d="M3 12s3.3-6 9-6 9 6 9 6-3.3 6-9 6-9-6-9-6z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 20L20 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  broom: '<svg viewBox="0 0 24 24"><path d="M14.5 3.5l-4 7M6 13h9l2.5 7.5h-14z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/><path d="M8.5 20.5l1-4M12.5 20.5l.5-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  spark: '<svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" fill="currentColor"/></svg>',
 };
 const SMART = [
   { id: 'videos', name: 'Vidéos', icon: 'video', f: (it) => it.video },
@@ -906,14 +961,14 @@ function openSmart(id) {
   if (s) pushSub({ title: s.name, back: 'Albums', grid: true, items: () => S.items.filter(s.f) });
 }
 function openFavorites(back = 'Albums') {
-  pushSub({ title: 'Favoris', back, grid: true, emptyTitle: 'Aucun favori', emptyText: 'Touche ♡ sur une photo pour l’ajouter ici.', items: () => S.items.filter((it) => S.favs.has(it.b)) });
+  pushSub({ title: 'Favoris', back, grid: true, offlineId: '__fav', emptyTitle: 'Aucun favori', emptyText: 'Touche ♡ sur une photo pour l’ajouter ici.', items: () => S.items.filter((it) => S.favs.has(it.b)) });
 }
 function openMapView(center, back = 'Albums') {
   pushSub({ title: 'Lieux', back, map: true, center, items: () => S.items.filter((it) => it.m && it.m.g) });
 }
 function openAlbum(id) {
   const a = S.lib.albums.find((x) => x.id === id);
-  if (a) pushSub({ title: a.name, back: 'Albums', grid: true, album: a, items: () => { const cur = S.lib.albums.find((x) => x.id === id); return cur ? albumItems(cur) : []; } });
+  if (a) pushSub({ title: a.name, back: 'Albums', grid: true, album: a, offlineId: id, items: () => { const cur = S.lib.albums.find((x) => x.id === id); return cur ? albumItems(cur) : []; } });
 }
 function renderAlbums() {
   setTitle('Albums');
@@ -930,12 +985,19 @@ function renderAlbums() {
   html += albumCard('__recent', 'Ajoutés récemment', recentAdded.slice(0, 500), 'clock');
   html += S.lib.albums.map((a) => albumCard(a.id, a.name, albumItems(a))).join('');
   html += '</div>';
+  const people = personsList();
+  if (people.length) {
+    html += `<div class="section-title"><h2>Personnes</h2>${people.length > 8 ? '<button data-album="__people">Tout voir</button>' : ''}</div><div class="rail people">${people.slice(0, 12).map(personHtml).join('')}</div>`;
+  }
   html += `<div class="section-title"><h2>Lieux</h2></div><div style="padding:0 16px"><button class="card wide" data-album="__map" style="aspect-ratio:21/9">${mosaicHtml(geo)}<div class="shade"></div><div class="cap"><b>Carte</b><span>${plural(geo.length, 'élément localisé', 'éléments localisés')}${topPlaces(geo, 3).length ? ' · ' + topPlaces(geo, 3).join(', ') : ''}</span></div></button></div>`;
   if (isAdmin()) {
     const nd = dupGroups().reduce((n, g) => n + g.length - 1, 0);
     html += `<div class="section-title"><h2>Utilitaires</h2></div><div class="list">
       <button data-album="__dups"><span class="ic">${ICONS.dups}</span><span class="n">Doublons</span><span class="c">${nd.toLocaleString('fr-FR')}</span><span class="chev">›</span></button>
-      <button data-album="__trash"><span class="ic">${ICONS.trash}</span><span class="n">Supprimés récemment</span><span class="c">${S.trash.length.toLocaleString('fr-FR')}</span><span class="chev">›</span></button></div>`;
+      <button data-album="__hidden"><span class="ic">${ICONS.hidden}</span><span class="n">Masqués</span><span class="c">🔒</span><span class="chev">›</span></button>
+      <button data-album="__clean"><span class="ic">${ICONS.broom}</span><span class="n">Grand ménage</span><span class="c">${AI.A.loaded && cleanCount() ? cleanCount().toLocaleString('fr-FR') : ''}</span><span class="chev">›</span></button>
+      <button data-album="__trash"><span class="ic">${ICONS.trash}</span><span class="n">Supprimés récemment</span><span class="c">${S.trash.length.toLocaleString('fr-FR')}</span><span class="chev">›</span></button>
+      <button data-album="__ai"><span class="ic">${ICONS.spark}</span><span class="n">Analyse sur cet appareil</span><span class="c">${aiBadge()}</span><span class="chev">›</span></button></div>`;
   }
   html += '<div class="section-title"><h2>Types de médias</h2></div><div class="list">';
   for (const s of SMART) {
@@ -958,6 +1020,11 @@ function renderAlbums() {
     else if (a === '__map') openMapView();
     else if (a === '__trash') openTrash();
     else if (a === '__dups') openDups();
+    else if (a === '__hidden') openHidden();
+    else if (a === '__clean') openClean();
+    else if (a === '__ai') showAnalysis();
+    else if (a === '__people') pushSub({ title: 'Personnes', back: 'Albums', people: true, items: () => [] });
+    else if (a.startsWith('__person:')) openPerson(a.slice(9));
     else if (a.startsWith('__smart:')) openSmart(a.slice(8));
     else openAlbum(a);
   };
@@ -988,6 +1055,10 @@ function searchText(it) {
   for (const a of S.lib.albums) if (a.items.includes(it.b)) parts.push(a.name);
   const cs = S.comments[it.b];
   if (cs) { for (const c of cs) parts.push(c.t, c.r, c.by); if (hasComments(it.b)) parts.push('commentaire commentaires'); }
+  if (AI.A.loaded) {
+    parts.push(...AI.tagsOf(it.b));
+    for (const f of AI.A.people.f[it.b] || []) { const p = f[0] && personById(f[0]); if (p && p.name) parts.push(p.name); }
+  }
   it._st = norm(parts.filter(Boolean).join(' '));
   it._stv = S._stv;
   return it._st;
@@ -998,13 +1069,14 @@ function renderSearch() {
   if (!el._built) {
     el._built = true;
     el.innerHTML = `<div class="searchbox"><label><svg viewBox="0 0 24 24" width="18" height="18"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M15.5 15.5l5 5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
-      <input id="q" type="search" placeholder="Lieux, dates, appareils, albums…" autocomplete="off" enterkeyhint="search"></label></div><div id="sres"></div>`;
+      <input id="q" type="search" placeholder="Lieux, dates, personnes, plage, chien…" autocomplete="off" enterkeyhint="search"></label></div><div id="sres"></div>`;
     const q = $('#q');
     let t;
     q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(runSearch, 120); });
     el.addEventListener('click', (e) => {
       const c = e.target.closest('[data-q]');
       if (c) { q.value = c.dataset.q; runSearch(); }
+      if (e.target.closest('[data-ai]')) showAnalysis();
     });
   }
   S._stv = (S._stv || 0) + 1;
@@ -1032,6 +1104,12 @@ function runSearch() {
       ['Vidéos', count((it) => it.video), 'video'], ['Favoris', count((it) => S.favs.has(it.b)), 'favori'], ['Selfies', count((it) => it.selfie), 'selfie'],
       ['Captures d’écran', count((it) => it.shot), 'capture'], ['Snapchat', count((it) => it.snap), 'snapchat'], ['RAW', count((it) => it.raw), 'raw'],
     ].filter((x) => x[1]).map(([l, n, qq]) => chip(l, n, qq)).join('')}</div>`;
+    const people = personsList().filter((p) => p.name);
+    if (people.length) html += `<div class="section-title"><h2>Personnes</h2></div><div class="chips">${people.slice(0, 12).map((p) => chip(p.name, p.photos)).join('')}</div>`;
+    const tagCounts = new Map();
+    for (const it of S.items) for (const t of AI.tagsOf(it.b)) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+    if (tagCounts.size) html += `<div class="section-title"><h2>Ce qu’il y a sur les photos</h2></div><div class="chips">${[...tagCounts].sort((a, b) => b[1] - a[1]).slice(0, 18).map(([t, c]) => chip(cap(t.split(' ')[0]), c, t.split(' ')[0])).join('')}</div>`;
+    else if (isAdmin()) html += '<p class="result-count" style="margin-top:18px"><button class="chip" data-ai="1">✨ Chercher aussi par ce qu’il y a sur les photos (plage, chien, gâteau…)</button></p>';
     if (cams.size) html += `<div class="section-title"><h2>Appareils</h2></div><div class="chips">${[...cams].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([n, c]) => chip(n, c)).join('')}</div>`;
     html += '<p class="result-count" style="margin-top:18px">Astuce : combine les mots, par ex. « Marseille 2022 », « vidéo été », « juin snapchat ».</p>';
     out.innerHTML = html;
@@ -1074,6 +1152,8 @@ function updateSel() {
   fb.style.color = allFav ? 'var(--heart)' : '';
   const inTrash = !!S.stack[S.stack.length - 1]?.trash;
   $$('.admin-only', $('#selbar')).forEach((b) => (b.hidden = !isAdmin() || (inTrash ? !b.matches('.trash-only,[data-sel="delete"],[data-sel="download"]') : b.matches('.trash-only'))));
+  const cleanView = !!S.stack[S.stack.length - 1]?.clean;
+  if (cleanView) $$('#selbar [data-sel]').forEach((b) => (b.hidden = b.dataset.sel !== 'delete'));
   $$('#selbar [data-sel="share"]').forEach((b) => (b.hidden = inTrash));
 }
 function toggleTile(tile, force) {
@@ -1138,6 +1218,7 @@ $('#selbar').addEventListener('click', async (e) => {
     if (act === 'download') await downloadItems(items);
     if (act === 'share') await shareItems(items);
     if (act === 'link') { await createTransfer(items); return; }
+    if (act === 'more') { await moreActions(items); return; }
     if (act === 'delete') {
       const sub = S.stack[S.stack.length - 1];
       if (sub && sub.album) {
@@ -1169,7 +1250,13 @@ $('#selbar').addEventListener('click', async (e) => {
 const fileCache = new Map();
 export function fileInfo(b) {
   if (!fileCache.has(b)) {
-    const p = api(`/api/file?b=${encodeURIComponent(b)}`);
+    // sans réseau : l'aperçu gardé sur l'appareil (albums « hors ligne »)
+    const p = api(`/api/file?b=${encodeURIComponent(b)}`).catch(async (e) => {
+      if (e.status) throw e;
+      const off = await offlineFileInfo(b);
+      if (off) { setTimeout(() => fileCache.delete(b), 0); return off; } // de retour en ligne : vrais liens
+      throw new Error('Pas de connexion : cette photo n’est pas gardée hors ligne.');
+    });
     p.catch(() => fileCache.delete(b));
     fileCache.set(b, p);
     setTimeout(() => fileCache.delete(b), 50 * 60 * 1000); // les liens expirent après 1 h
@@ -1214,8 +1301,9 @@ async function deleteItems(bs) {
   await trashCall(bs, 'trash');
   const gone = new Set(bs);
   const now = Date.now();
-  S.trash = [...S.items.filter((it) => gone.has(it.b)).map((it) => ({ ...it, x: now })), ...S.trash];
+  S.trash = [...[...S.items, ...S.hiddenItems, ...(S.liveVids || [])].filter((it) => gone.has(it.b)).map((it) => ({ ...it, x: now })), ...S.trash];
   S.items = S.items.filter((it) => !gone.has(it.b));
+  S.hiddenItems = S.hiddenItems.filter((it) => !gone.has(it.b));
   indexItems();
   toast(`${plural(bs.length, 'élément déplacé', 'éléments déplacés')} dans « Supprimés récemment » (${TRASH_DAYS} jours pour changer d’avis)`);
   refreshAll();
@@ -1310,6 +1398,300 @@ function renderDups(el) {
 }
 
 // ---------------------------------------------------------------------------------------
+// Analyse sur l'appareil : personnes, recherche par contenu, grand ménage (voir analyze.js)
+// ---------------------------------------------------------------------------------------
+const AI = createAnalyzer({
+  api, thumbUrl,
+  getItems: () => [...S.items, ...S.hiddenItems],
+  onChange: () => {
+    S._stv = (S._stv || 0) + 1;
+    cleanCache = null;
+    if (!S.stack.length && S.tab === 'albums' && !$('#view-albums').hidden) renderAlbums();
+  },
+});
+const AI_AUTO = 'photoplus.aiAuto';
+const personById = (id) => AI.A.people.persons.find((p) => p.id === id);
+function personsList() {
+  if (!AI.A.loaded) return [];
+  const live = new Set(S.items.map((it) => it.b));
+  const cnt = new Map();
+  const first = new Map();
+  for (const [b, fs] of Object.entries(AI.A.people.f)) {
+    if (!live.has(b)) continue;
+    for (const id of new Set(fs.map((f) => f[0]).filter(Boolean))) {
+      cnt.set(id, (cnt.get(id) || 0) + 1);
+      if (!first.has(id)) first.set(id, { b, box: fs.find((f) => f[0] === id).slice(1) });
+    }
+  }
+  return AI.A.people.persons
+    .map((p) => ({ ...p, photos: cnt.get(p.id) || 0, face: p.cover && live.has(p.cover.b) ? p.cover : first.get(p.id) }))
+    .filter((p) => p.photos >= (p.name ? 1 : 3) && p.face)
+    .sort((a, b) => (!!b.name - !!a.name) || b.photos - a.photos);
+}
+function faceStyle(face) {
+  const it = S.byB.get(face.b);
+  const url = it && thumbUrl(it);
+  if (!url) return '';
+  const [x, y, w, h] = face.box;
+  const W = (it.m && it.m.w) || 1; const H = (it.m && it.m.h) || 1;
+  const r = W / H;
+  // carré centré sur le visage, 1,7 fois plus grand
+  let side = Math.max(w * r, h) * 1.7; // en hauteurs d'image
+  let cw = side / r; let ch = side;
+  const k = Math.max(cw, ch, 1); cw /= k; ch /= k;
+  const cx = Math.min(1 - cw / 2, Math.max(cw / 2, x + w / 2));
+  const cy = Math.min(1 - ch / 2, Math.max(ch / 2, y + h / 2));
+  const px = cw >= 1 ? 50 : ((cx - cw / 2) / (1 - cw)) * 100;
+  const py = ch >= 1 ? 50 : ((cy - ch / 2) / (1 - ch)) * 100;
+  return `background-image:url('${url}');background-size:${(100 / cw).toFixed(1)}% ${(100 / ch).toFixed(1)}%;background-position:${px.toFixed(1)}% ${py.toFixed(1)}%`;
+}
+function personHtml(p) {
+  return `<button class="person" data-album="__person:${esc(p.id)}"><span class="face" style="${faceStyle(p.face)}"></span><b>${esc(p.name || 'Sans nom')}</b><small>${p.photos.toLocaleString('fr-FR')}</small></button>`;
+}
+function openPerson(id) {
+  const p = personById(id);
+  if (!p) return;
+  pushSub({
+    title: p.name || 'Sans nom', back: 'Albums', grid: true, person: p,
+    items: () => { const pid = (personById(id) || p).id; return S.items.filter((it) => (AI.A.people.f[it.b] || []).some((f) => f[0] === pid)); },
+  });
+}
+function aiBadge() {
+  if (!AI.A.loaded) return '';
+  if (AI.A.running && AI.A.progress) return `${Math.round((100 * AI.A.progress.done) / Math.max(1, AI.A.progress.total))} %`;
+  const c = AI.counts();
+  return c.total && Math.min(c.tags, c.faces) >= c.total ? '✓' : '';
+}
+async function showAnalysis() {
+  if (!AI.A.loaded) await AI.load().catch(() => {});
+  const c = AI.counts();
+  const pct = (n) => `${c.total ? Math.floor((100 * n) / c.total) : 0} %`;
+  const d = dialog(`<h2>Analyse sur cet appareil</h2>
+    <p>Pour chercher <b>« plage », « chien », « gâteau »…</b>, retrouver les <b>personnes</b> et faire le <b>grand ménage</b>, Photo + regarde chaque vignette <b>ici, sur cet appareil</b>. Aucune photo n’est envoyée à un service d’IA. Le résultat (quelques mots-clés et des empreintes de visages) est enregistré dans ton espace : tous tes appareils en profitent.</p>
+    <div class="ai-rows">
+      <label><input type="checkbox" id="aiQ" checked> Grand ménage (rapide) <small>${pct(c.quality)}</small></label>
+      <label><input type="checkbox" id="aiT" checked> Recherche par contenu <small>${pct(c.tags)}</small></label>
+      <label><input type="checkbox" id="aiF" checked> Personnes (visages) <small>${pct(c.faces)}</small></label>
+      <label><input type="checkbox" id="aiAuto" ${store.get(AI_AUTO) ? 'checked' : ''}> Analyser les nouvelles photos à chaque ouverture sur cet appareil</label>
+    </div>
+    <p class="muted" style="font-size:14px">La première fois, le modèle de recherche (~150 Mo) est téléchargé puis gardé par le navigateur. Le mieux : un ordinateur branché, en Wi-Fi. Compte environ ${Math.max(1, Math.round(((c.total - Math.min(c.tags, c.faces)) * 0.6) / 60))} min ici. Tu peux arrêter et reprendre quand tu veux.</p>
+    <div class="ai-prog" id="aiProg"></div>
+    <div class="row"><button class="btn" value="no">Fermer</button><button class="btn primary" type="button" id="aiGo">${AI.A.running ? 'Arrêter' : 'Lancer l’analyse'}</button></div>`);
+  const prog = d.querySelector('#aiProg');
+  const btn = d.querySelector('#aiGo');
+  d.querySelector('#aiAuto').onchange = (e) => (e.target.checked ? store.set(AI_AUTO, '1') : store.del(AI_AUTO));
+  const show = (p) => {
+    if (!d.open || !p) return;
+    const el = (Date.now() - p.started) / 1000;
+    const left = p.done > 3 ? Math.round(((p.total - p.done) * el) / p.done / 60) : null;
+    prog.innerHTML = AI.A.error ? `<p class="err">${esc(AI.A.error.message)}</p>`
+      : p.phase !== 'analyse' && AI.A.running ? `<p>${esc(p.phase)}</p>`
+        : `<div class="usage"><div style="width:${((100 * p.done) / Math.max(1, p.total)).toFixed(1)}%"></div></div><p class="muted">${p.done.toLocaleString('fr-FR')} / ${p.total.toLocaleString('fr-FR')}${AI.A.running ? (left != null ? ` · encore ~${left} min` : '') : ' · terminé'}</p>`;
+    btn.textContent = AI.A.running ? 'Arrêter' : 'Lancer l’analyse';
+  };
+  if (AI.A.running) { show(AI.A.progress); AI._show = show; }
+  btn.onclick = () => {
+    if (AI.A.running) { AI.stop(); btn.disabled = true; return; }
+    const tasks = { quality: d.querySelector('#aiQ').checked, tags: d.querySelector('#aiT').checked, faces: d.querySelector('#aiF').checked };
+    if (!tasks.quality && !tasks.tags && !tasks.faces) return;
+    AI._show = show;
+    runAnalysis(tasks).finally(() => { btn.disabled = false; });
+  };
+}
+async function runAnalysis(tasks, quiet = false) {
+  try {
+    await AI.run(tasks, (p) => { AI._show && AI._show(p); });
+    if (!quiet) toast('Analyse terminée ✓');
+  } catch (e) {
+    console.warn('analyse', e);
+    if (!quiet) toast(`Analyse interrompue : ${e.message}`, 6000);
+  }
+}
+/** À l'ouverture : nouvelles photos analysées sur les appareils où c'est activé (et toujours le ménage, très léger). */
+async function autoAnalyze() {
+  if (!isAdmin()) return;
+  await AI.load().catch(() => {});
+  refreshAll();
+  const auto = !!store.get(AI_AUTO);
+  const tasks = { quality: true, tags: auto, faces: auto };
+  const n = AI.todo(tasks).length;
+  if (n && (auto ? n <= 400 : n <= 150)) runAnalysis(tasks, true);
+}
+
+// Grand ménage : rafales et photos presque identiques, floues, sombres, vieilles captures d'écran, grosses vidéos
+let cleanCache = null;
+function cleanSets() {
+  if (cleanCache && cleanCache.v === S._stv) return cleanCache;
+  const q = (it) => AI.qualityOf(it.b);
+  const protectedB = (it) => S.favs.has(it.b) || S.lib.albums.some((a) => a.items.includes(it.b)) || hasComments(it.b);
+  const photos = S.items.filter((it) => !it.video && q(it) && it.d).sort((a, b) => a.d - b.d);
+  const groups = [];
+  let cur = null;
+  for (const it of photos) {
+    const prev = cur && cur[cur.length - 1];
+    if (prev && it.d - prev.d <= 90000 && hamming(q(it)[1], q(prev)[1]) <= 9) cur.push(it);
+    else { if (cur && cur.length > 1) groups.push(cur); cur = [it]; }
+  }
+  if (cur && cur.length > 1) groups.push(cur);
+  // dans chaque groupe on garde : favori / dans un album, sinon la plus nette
+  const keepOf = (g) => [...g].sort((a, b) => (protectedB(b) - protectedB(a)) || q(b)[0] - q(a)[0])[0];
+  const burst = groups.map((g) => ({ keep: keepOf(g), list: g }));
+  const inBurst = new Set(burst.flatMap((g) => g.list.map((it) => it.b)));
+  const monthAgo = Date.now() - 30 * 86400000;
+  const out = {
+    v: S._stv,
+    burst,
+    blurry: photos.filter((it) => !inBurst.has(it.b) && !it.shot && q(it)[0] < 40 && q(it)[2] > 25 && !protectedB(it)),
+    dark: photos.filter((it) => !inBurst.has(it.b) && q(it)[2] < 18 && !protectedB(it)),
+    shots: S.items.filter((it) => it.shot && it.d && it.d < monthAgo && !protectedB(it)),
+    videos: S.items.filter((it) => it.video && !it.liveOf && it.s > 150e6).sort((a, b) => b.s - a.s).slice(0, 40),
+  };
+  cleanCache = out;
+  return out;
+}
+function cleanCount() {
+  const c = cleanSets();
+  return c.burst.reduce((n, g) => n + g.list.length - 1, 0) + c.blurry.length + c.dark.length + c.shots.length;
+}
+function openClean() {
+  pushSub({ title: 'Grand ménage', back: 'Albums', clean: true, items: () => [] });
+}
+function renderClean(el) {
+  const c = cleanSets();
+  const analysed = AI.counts();
+  const sel = new Set([...c.burst.flatMap((g) => g.list.filter((it) => it !== g.keep).map((it) => it.b)), ...c.blurry.map((it) => it.b), ...c.shots.map((it) => it.b)]);
+  const size = () => [...sel].reduce((n, b) => n + ((S.byB.get(b) || {}).s || 0), 0);
+  setTitle('Grand ménage', '');
+  const tile = (it, keep) => `<div class="ctile${sel.has(it.b) ? ' sel' : ''}${keep ? ' keep' : ''}" data-b="${it.b}">${thumbUrl(it) ? `<img loading="lazy" alt="" src="${thumbUrl(it)}">` : ''}${keep ? '<span class="tag">gardée</span>' : ''}${it.video ? `<span class="dur">${fmtSize(it.s)}</span>` : ''}<span class="chk"></span><button class="zoom" type="button" aria-label="Agrandir">⤢</button></div>`;
+  const section = (id, title, text, list, keepSet) => (list.length ? `<section class="clean-sec" data-sec="${id}"><div class="dup-h"><span><b>${esc(title)}</b> · ${list.length.toLocaleString('fr-FR')}</span><button class="chip" data-all="${id}">Tout cocher / décocher</button></div><p class="muted">${esc(text)}</p><div class="cgrid">${list.map((it) => tile(it, keepSet && keepSet.has(it.b))).join('')}</div></section>` : '');
+  const keepSet = new Set(c.burst.map((g) => g.keep.b));
+  const missing = analysed.total - analysed.quality;
+  el.innerHTML = `<div class="clean">
+    <p class="dup-intro muted">Des suggestions pour libérer de la place. Rien n’est supprimé sans toi : coche ou décoche, puis envoie à la corbeille (récupérable ${TRASH_DAYS} jours). Les favoris, les photos d’un album et celles avec commentaires ne sont jamais proposées.</p>
+    ${missing > 0 ? `<p class="dup-intro"><button class="chip primary" data-act="analyse">Analyser ${plural(missing, 'photo')} de plus</button></p>` : ''}
+    ${section('burst', 'Rafales et photos presque identiques', 'La meilleure de chaque série est gardée (favori, album, sinon la plus nette).', c.burst.flatMap((g) => g.list), keepSet)}
+    ${section('blurry', 'Photos floues ou bougées', 'Vérifie avant : certaines peuvent être floues exprès.', c.blurry)}
+    ${section('dark', 'Photos très sombres', 'Souvent prises par erreur dans une poche ou la nuit.', c.dark)}
+    ${section('shots', 'Captures d’écran de plus d’un mois', 'Souvent utiles sur le moment seulement.', c.shots)}
+    ${section('videos', 'Les plus grosses vidéos', 'Juste pour info : elles prennent le plus de place.', c.videos)}
+    ${!c.burst.length && !c.blurry.length && !c.dark.length && !c.shots.length && !c.videos.length ? '<div class="empty"><h2>Rien à proposer</h2><p>Ta photothèque est déjà bien rangée.</p></div>' : ''}
+    <div class="clean-bar"><button class="btn danger" type="button" id="cleanGo"></button></div>
+  </div>`;
+  const go = el.querySelector('#cleanGo');
+  const upd = () => { go.textContent = sel.size ? `Mettre ${plural(sel.size, 'élément')} à la corbeille · ${fmtSize(size())}` : 'Coche des éléments'; go.disabled = !sel.size; };
+  upd();
+  el.onclick = async (e) => {
+    if (e.target.closest('[data-act="analyse"]')) { showAnalysis(); return; }
+    const z = e.target.closest('.zoom');
+    const t = e.target.closest('.ctile');
+    if (z && t) { const list = [...el.querySelectorAll('.ctile')].map((x) => S.byB.get(x.dataset.b)).filter(Boolean); openViewer(list, list.findIndex((it) => it.b === t.dataset.b)); return; }
+    if (t && !t.classList.contains('keep')) { const on = !sel.has(t.dataset.b); if (on) sel.add(t.dataset.b); else sel.delete(t.dataset.b); el.querySelectorAll(`.ctile[data-b="${t.dataset.b}"]`).forEach((x) => x.classList.toggle('sel', on)); upd(); return; }
+    const all = e.target.closest('[data-all]');
+    if (all) {
+      const tiles = [...all.closest('section').querySelectorAll('.ctile:not(.keep)')];
+      const on = !tiles.every((x) => sel.has(x.dataset.b));
+      tiles.forEach((x) => { if (on) sel.add(x.dataset.b); else sel.delete(x.dataset.b); x.classList.toggle('sel', on); });
+      upd();
+      return;
+    }
+    if (e.target.closest('#cleanGo') && sel.size) {
+      if (!await ask(`Mettre ${plural(sel.size, 'élément')} à la corbeille ?`, `Tu libères ${fmtSize(size())}. Ils restent récupérables ${TRASH_DAYS} jours dans « Supprimés récemment ».`, 'Mettre à la corbeille')) return;
+      try { await deleteItems([...sel]); } catch (err) { toast(err.message); }
+    }
+  };
+}
+
+// Film souvenir (film.js) : diaporama animé avec musique, à regarder ou à enregistrer en vidéo
+function openFilm(list, title) {
+  const photos = list.filter((it) => !it.video && thumbUrl(it) && !it.shot);
+  if (photos.length < 2) { toast('Il faut au moins 2 photos pour un film.'); return; }
+  import('./film.js').then((m) => m.openFilm({
+    title, toast, esc,
+    items: photos,
+    sub: (() => { const ds = photos.map((it) => it.d).filter(Boolean).sort((a, b) => a - b); if (!ds.length) return ''; const a = ds[0]; const z = ds[ds.length - 1]; return a.getFullYear() === z.getFullYear() && a.getMonth() === z.getMonth() ? cap(F.month.format(a)) : `${cap(F.monthShort.format(a))} – ${F.monthShort.format(z)}`; })(),
+    preview: async (it) => { const f = await fileInfo(it.b); return it.p ? f.p : thumbUrl(it); },
+  })).catch((e) => toast(e.message));
+}
+
+// ---------------------------------------------------------------------------------------
+// Hors ligne : albums choisis gardés sur l'appareil (aperçus + vignettes), servis par sw.js sans réseau
+// ---------------------------------------------------------------------------------------
+const OFF_STORE = 'photoplus.offline';
+const OFF_CACHE = 'photoplus-offline-v1';
+const offlineSets = () => { try { return JSON.parse(store.get(OFF_STORE) || '{}') || {}; } catch { return {}; } };
+const offlineOn = (id) => !!offlineSets()[id];
+function offlineItems() {
+  const sets = offlineSets();
+  const out = new Map();
+  for (const id of Object.keys(sets)) {
+    const list = id === '__fav' ? S.items.filter((it) => S.favs.has(it.b)) : (() => { const a = S.lib.albums.find((x) => x.id === id); return a ? albumItems(a) : []; })();
+    for (const it of list) if (!it.video && thumbUrl(it)) out.set(it.b, it);
+  }
+  return [...out.values()];
+}
+let offSync = null;
+async function syncOffline(verbose = false) {
+  if (!('caches' in window) || offSync) return offSync;
+  offSync = (async () => {
+    const cache = await caches.open(OFF_CACHE);
+    const want = offlineItems();
+    const keep = new Set(want.flatMap((it) => [`/offline/p/${it.b}`, `/offline/t/${it.b}`]));
+    for (const req of await cache.keys()) { const p = new URL(req.url).pathname; if (!keep.has(p)) await cache.delete(req); }
+    const todo = [];
+    for (const it of want) if (!(await cache.match(`/offline/p/${it.b}`))) todo.push(it);
+    if (!todo.length) { if (verbose) toast('Déjà disponible hors ligne ✓'); return; }
+    navigator.storage?.persist?.().catch(() => {});
+    let n = 0;
+    for (const it of todo) {
+      if (!navigator.onLine) break;
+      try {
+        const f = await fileInfo(it.b);
+        const [p, t] = await Promise.all([
+          fetch(it.p ? f.p : thumbUrl(it), { mode: 'cors', credentials: 'omit' }),
+          fetch(thumbUrl(it), { mode: 'cors', credentials: 'omit', cache: 'no-store' }),
+        ]);
+        if (!p.ok || !t.ok) continue;
+        const type = { headers: { 'Content-Type': 'image/jpeg' } };
+        await cache.put(`/offline/t/${it.b}`, new Response(await t.blob(), type));
+        await cache.put(`/offline/p/${it.b}`, new Response(await p.blob(), type));
+        n++;
+        if (verbose && n % 10 === 0) toast(`Hors ligne : ${n} / ${todo.length}…`, 4000);
+      } catch { /* on réessaiera à la prochaine ouverture */ }
+    }
+    if (verbose) toast(n === todo.length ? `Disponible hors ligne ✓ (${plural(want.length, 'photo')})` : `Hors ligne : ${n} / ${todo.length} copiés, la suite à la prochaine ouverture`, 5000);
+  })().finally(() => { offSync = null; });
+  return offSync;
+}
+async function toggleOffline(id, itemsFn, title) {
+  if (!('caches' in window)) { toast('Ce navigateur ne permet pas le mode hors ligne.'); return; }
+  const sets = offlineSets();
+  if (sets[id]) {
+    delete sets[id];
+    store.set(OFF_STORE, JSON.stringify(sets));
+    toast(`« ${title} » n’est plus gardé sur cet appareil.`);
+    syncOffline();
+    return;
+  }
+  const n = itemsFn().filter((it) => !it.video).length;
+  const est = await navigator.storage?.estimate?.().catch(() => null);
+  const need = n * 0.7e6;
+  if (est && est.quota && est.quota - est.usage < need * 1.2 && !await ask('Place limitée sur cet appareil', `Il faut environ ${fmtSize(need)} pour garder ces ${n} photos, et il reste peu de place pour le site.`, 'Essayer quand même', false)) return;
+  sets[id] = title;
+  store.set(OFF_STORE, JSON.stringify(sets));
+  toast(`Copie de ${plural(n, 'photo')} sur cet appareil (~${fmtSize(need)})… Les vidéos restent en ligne.`, 5000);
+  await syncOffline(true);
+}
+async function offlineFileInfo(b) {
+  if (!('caches' in window)) return null;
+  const hit = await caches.open(OFF_CACHE).then((c) => c.match(`/offline/p/${b}`)).catch(() => null);
+  if (!hit) return null;
+  const u = `/offline/p/${b}`;
+  return { p: u, o: u, dl: u, v: null, meta: null, offline: true };
+}
+window.addEventListener('online', () => document.body.classList.remove('is-offline'));
+window.addEventListener('offline', () => { document.body.classList.add('is-offline'); toast('Hors connexion : seuls les albums gardés « hors ligne » s’affichent en grand.', 5000); });
+
+// ---------------------------------------------------------------------------------------
 // Album partagé en famille (lecture seule, sans date de fin)
 // ---------------------------------------------------------------------------------------
 async function shareAlbumFamily(album) {
@@ -1366,6 +1748,7 @@ const viewer = createViewer({
     return true;
   },
   onMap: (it) => { viewer.close(); openMapView(it.m && it.m.g, 'Retour'); },
+  onFix: (it) => fixItems([it]).then(() => viewer.refresh()).catch((err) => toast(err.message)),
   commentsOf,
   onComment: (it, text) => addComment(it.b, text),
   onDelComment: (it, id) => delComment(it.b, id),
@@ -1398,9 +1781,10 @@ async function load() {
   S.thumb = data.thumb;
   S.items = data.items.filter((it) => !it.x);
   S.trash = data.items.filter((it) => it.x);
+  S.hiddenItems = [];
   S.items.forEach(enrich);
   pairLive();
-  indexItems();
+  applyLib();
   $$('.admin-only').forEach((el) => (el.hidden = data.role !== 'admin'));
   libraryDirty = true;
 }
@@ -1408,7 +1792,7 @@ async function loadMeta() {
   try {
     const r = await api('/api/meta');
     S.meta = r.index || {};
-    S.items.forEach((it) => { it.m = S.meta[it.b] || null; enrich(it); });
+    [...S.items, ...S.hiddenItems].forEach(enrich);
     S._stv = (S._stv || 0) + 1;
     if (r.pending) setTimeout(loadMeta, 3000);
   } catch (e) { console.warn('index', e); }
@@ -1431,6 +1815,68 @@ function readKeyFromUrl() {
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); toast('Lien copié'); } catch { prompt('Copie ce lien :', t); }
 }
+// ---------------------------------------------------------------------------------------
+// Plus d'actions sur la sélection : date et lieu, masquer, film, personnes
+// ---------------------------------------------------------------------------------------
+async function moreActions(items) {
+  const sub = S.stack[S.stack.length - 1];
+  const inHidden = !!(sub && sub.hiddenView);
+  const person = sub && sub.person;
+  const photos = items.filter((it) => !it.video && thumbUrl(it));
+  const choice = await new Promise((resolve) => dialog(`<h2>${plural(items.length, 'élément')}</h2><div class="sheet">
+    <button value="fix">📅 Corriger la date ou le lieu…</button>
+    <button value="hide">${inHidden ? '👁 Ne plus masquer' : '🙈 Masquer (album « Masqués », protégé par Face ID)'}</button>
+    ${photos.length >= 2 ? '<button value="film">🎬 Film souvenir avec ces photos</button>' : ''}
+    ${person ? `<button value="notperson">🙅 Ce n’est pas ${esc(person.name || 'cette personne')}</button>` : ''}
+    </div><div class="row"><button class="btn" value="no">Annuler</button></div>`, resolve));
+  try {
+    if (choice === 'fix') await fixItems(items);
+    if (choice === 'hide') await hideItems(items.map((it) => it.b), !inHidden);
+    if (choice === 'film') { openFilm(photos, sub ? sub.title : 'Souvenirs'); }
+    if (choice === 'notperson') { await AI.removeFromPerson(person.id, items.map((it) => it.b)); refreshAll(); }
+    if (choice && choice !== 'no' && choice !== 'film') endSelect();
+  } catch (err) { toast(err.message); }
+}
+async function fixItems(items) {
+  const { askFix, applyFix } = await import('./fix.js');
+  const choice = await askFix({ dialog, esc, items });
+  if (!choice || (choice.date.mode === 'keep' && choice.place.mode === 'keep')) return;
+  if (choice.place.mode === 'map' && !choice.place.g) { toast('Touche la carte pour choisir le lieu.'); return; }
+  await mutateLib((l) => { l.fix = l.fix || {}; applyFix(l.fix, items, choice, baseDate); });
+  toast(plural(items.length, 'élément corrigé', 'éléments corrigés'));
+  refreshAll();
+  geocodeMissing();
+}
+async function hideItems(bs, on) {
+  bs = withLive(bs);
+  await mutateLib((l) => {
+    const h = new Set(l.hidden || []);
+    bs.forEach((b) => (on ? h.add(b) : h.delete(b)));
+    l.hidden = [...h];
+  });
+  toast(on ? `${plural(bs.length, 'élément masqué', 'éléments masqués')} : retrouve-les dans Albums → Masqués` : plural(bs.length, 'élément de retour', 'éléments de retour'));
+  refreshAll();
+}
+/** L'album « Masqués » s'ouvre après Face ID (ou l'empreinte, le code de l'appareil). */
+let hiddenUnlockedAt = 0;
+async function openHidden() {
+  if (Date.now() - hiddenUnlockedAt > 60000) {
+    if (lock.enabled()) {
+      try { await lock.unlock(); } catch (e) { toast(e.name === 'NotAllowedError' ? 'Déverrouillage annulé.' : `Déverrouillage impossible : ${e.message}`); return; }
+    } else {
+      const ok = await lock.supported();
+      const v = await new Promise((resolve) => dialog(`<h2>Album « Masqués »</h2>
+        <p>Pour que cet album ne s’ouvre qu’avec ${ok ? 'Face ID, Touch ID ou ton empreinte' : 'ton déverrouillage'}, active d’abord le <b>verrouillage Face ID</b> sur cet appareil.</p>
+        <p class="muted" style="font-size:14px">Les éléments masqués n’apparaissent nulle part ailleurs : ni dans la photothèque, ni dans les souvenirs, ni dans la recherche, ni avec le lien consultation ou les liens famille.</p>
+        <div class="row"><button class="btn" value="open">Ouvrir sans protection</button>${ok ? '<button class="btn primary" value="lock">Activer Face ID</button>' : ''}</div>`, resolve));
+      if (v === 'lock') { showFaceLockSettings(); return; }
+      if (v !== 'open') return;
+    }
+    hiddenUnlockedAt = Date.now();
+  }
+  pushSub({ title: 'Masqués', back: 'Albums', grid: true, hiddenView: true, emptyTitle: 'Aucun élément masqué', emptyText: 'Sélectionne des photos puis ⋯ → Masquer.', items: () => [...S.hiddenItems] });
+}
+
 async function createTransfer(items) {
   const total = items.reduce((s, it) => s + it.s, 0);
   const form = await new Promise((resolve) => {
@@ -1659,6 +2105,39 @@ async function checkFreePool() {
       : `Stockage : ${fmtGo(p.total)} sur 10 Go gratuits.`;
   } catch { /* pas grave */ }
 }
+// ---------------------------------------------------------------------------------------
+// Santé de la copie de secours (workflow GitHub chaque nuit → /api/backup)
+// ---------------------------------------------------------------------------------------
+function backupHealth(r) {
+  if (!r || !r.at) return { level: 'none', text: 'Aucun compte rendu reçu pour l’instant' };
+  const lastOk = Date.parse(r.lastOk || 0) || 0;
+  const h = (Date.now() - lastOk) / 3600000;
+  const when = (iso) => new Date(iso).toLocaleString('fr-FR', { dateStyle: 'full', timeStyle: 'short' });
+  if (lastOk && h < 36) return { level: 'ok', text: `Dernière copie réussie : ${when(r.lastOk)}` };
+  if (!r.ok) return { level: 'bad', text: `La dernière copie a échoué (${when(r.at)})${lastOk ? `. Dernière réussie : ${when(r.lastOk)}` : ''}` };
+  return { level: 'bad', text: `Pas de copie réussie depuis ${lastOk ? when(r.lastOk) : 'le début'}` };
+}
+async function showBackup() {
+  let st;
+  try { st = await api('/api/backup'); } catch (e) { toast(e.message); return; }
+  const r = st.report;
+  const hl = backupHealth(r);
+  S.backupBadge = hl.level === 'ok' ? '✓' : hl.level === 'bad' ? '⚠️' : '';
+  const dot = { ok: '🟢', bad: '🔴', none: '⚪️' }[hl.level];
+  const d = dialog(`<h2>Copie de secours</h2>
+    <p>Chaque nuit, une copie <b>chiffrée</b> de toutes tes photos part chez un autre hébergeur (Backblaze). Si Cloudflare perdait tout, tu ne perdrais rien.</p>
+    <div class="box bk-box"><p><b>${dot} ${esc(hl.text)}</b></p>
+      ${r && r.at ? `<p class="muted">${r.files != null ? `${r.files.toLocaleString('fr-FR')} fichiers · ${fmtSize(r.bytes || 0)}` : ''}${r.seconds ? ` · ${Math.max(1, Math.round(r.seconds / 60))} min` : ''}${r.run ? ` · <a href="${esc(r.run)}" target="_blank" rel="noopener">voir le détail</a>` : ''}</p>
+      <div class="bk-hist">${(r.history || []).slice(0, 14).reverse().map((x) => `<span class="${x.ok ? 'ok' : 'ko'}" title="${esc(new Date(x.at).toLocaleDateString('fr-FR'))}"></span>`).join('')}</div>` : ''}
+    </div>
+    ${hl.level === 'none' ? `<p><b>Pour allumer ce voyant</b> (une seule fois) : dans GitHub → ton dépôt <code>photo-plus</code> → Settings → Secrets and variables → Actions → <b>New repository secret</b>, nom <code>BACKUP_REPORT_TOKEN</code>, valeur :</p>
+      <div class="linkrow"><input readonly value="${esc(st.token)}"><button class="btn" type="button" id="bkCopy">Copier</button></div>
+      <p class="muted" style="font-size:14px">Ce jeton sert seulement à donner des nouvelles de la copie : il n’ouvre aucune photo. Les autres secrets de la copie (clés R2, Backblaze, mot de passe) doivent aussi être en place.</p>` : '<p class="muted" style="font-size:14px">Si une copie échoue ou n’a pas lieu pendant 2 jours, tu reçois une notification (si elles sont activées).</p>'}
+    <div class="row">${hl.level !== 'none' ? '<button class="btn" type="button" id="bkTok">Jeton de compte rendu</button>' : ''}<button class="btn primary" value="ok">OK</button></div>`);
+  d.querySelector('#bkCopy')?.addEventListener('click', () => copyText(st.token));
+  d.querySelector('#bkTok')?.addEventListener('click', () => copyText(st.token));
+}
+
 function openFriendsPanel() {
   import('./friends.js').then((m) => m.openFriends({ api, dialog, toast, fmtSize, esc, copyText }));
 }
@@ -1761,9 +2240,12 @@ async function boot() {
     openDeepLink();
     if (isAdmin()) {
       await takeSharedFiles();
-      fixMissing().then(geocodeMissing);
+      fixMissing().then(geocodeMissing).then(autoAnalyze);
       checkFreePool();
-    }
+      if (!S.account) api('/api/backup').then((st) => { const hl = backupHealth(st.report); S.backupBadge = hl.level === 'ok' ? '✓' : hl.level === 'bad' ? '⚠️' : ''; S.backupBad = hl.level === 'bad'; updateActivityDot(); }).catch(() => {});
+      pendingUploads().then((l) => { if (l.length) toast(`${plural(l.length, 'envoi interrompu', 'envois interrompus')} : ajoute à nouveau ${l.length > 1 ? 'les mêmes fichiers' : 'le même fichier'} pour reprendre où ${l.length > 1 ? 'ils en étaient' : 'il en était'}.`, 9000); });
+    } else AI.load().then(refreshAll).catch(() => {});
+    setTimeout(() => syncOffline().catch(() => {}), 4000);
   } catch (e) {
     if (e.status === 401) { store.del(KEY_STORE); S.keyMem = null; lock.disable(); showLock('Ce lien n’est pas (ou plus) valide.'); }
     else showLock(`Impossible de charger : ${e.message}`);
@@ -1772,6 +2254,18 @@ async function boot() {
 /** Ouverture depuis une notification : /?photo=<base> ouvre la photo sur ses commentaires. */
 function openDeepLink() {
   const q = new URLSearchParams(location.search);
+  if (q.has('souvenir') || q.has('sauvegarde')) {
+    const souvenir = q.get('souvenir');
+    const bk = q.has('sauvegarde');
+    q.delete('souvenir'); q.delete('sauvegarde');
+    history.replaceState(history.state, '', location.pathname + (q.toString() ? `?${q}` : '') + location.hash);
+    if (bk) { showBackup(); return; }
+    S.tab = 'foryou';
+    renderTab();
+    const m = memories().find((x) => x.id === 'onthisday');
+    if (souvenir && m) pushSub({ title: m.title, back: 'Pour toi', grid: true, sub: () => m.sub, items: () => m.list });
+    return;
+  }
   const b = q.get('photo');
   if (!b) return;
   q.delete('photo');
@@ -1875,22 +2369,36 @@ async function uploadOne(job) {
   const date = job.preset?.date || info.date;
   const meta = { ...info.meta, ...(job.preset?.meta || {}), date, source: job.source || 'site web', uploadedAt: new Date().toISOString() };
   if (job.preset?.date) meta.dateSource = job.preset.dateSource || meta.dateSource;
-  const { items: [r] } = await api('/api/upload', { method: 'POST', body: { items: [{ name, size: blob.size, date }] } });
-  if (r.error) throw new Error(r.error);
-  if (r.exists) {
-    queue.skipped++;
-    queue.sent += blob.size;
-    job.li.className = 'skip';
-    s.textContent = 'déjà présent';
-    return;
-  }
   let last = 0;
-  await putRetry(r.o, blob, mimeFor(name, blob), (p) => {
+  const progress = (p) => {
     queue.sent += p * blob.size - last;
     last = p * blob.size;
     s.textContent = `${Math.round(p * 100)} %`;
     updateQueue();
-  });
+  };
+  const skip = () => {
+    queue.skipped++;
+    queue.sent += blob.size;
+    job.li.className = 'skip';
+    s.textContent = 'déjà présent';
+  };
+  let r;
+  if (blob.size >= BIG) {
+    // gros fichier : envoi en morceaux, qui reprend après une coupure (même après avoir fermé la page)
+    r = await uploadResumable({
+      api, blob, name, onProgress: progress, onStatus: (t) => { s.textContent = t; },
+      start: async () => (await api('/api/upload', { method: 'POST', body: { items: [{ name, size: blob.size, date, multipart: true, type: mimeFor(name, blob) }] } })).items[0],
+    });
+    if (r.error) throw new Error(r.error);
+    if (r.exists) return skip();
+    // liens des aperçus : redemandés (ceux du début ont pu expirer pendant un long envoi)
+    if (r.resumed) r = { ...r, ...(await api('/api/upload', { method: 'POST', body: { items: [{ b: r.b, name, derivedOnly: true }] } })).items[0] };
+  } else {
+    [r] = (await api('/api/upload', { method: 'POST', body: { items: [{ name, size: blob.size, date }] } })).items;
+    if (r.error) throw new Error(r.error);
+    if (r.exists) return skip();
+    await putRetry(r.o, blob, mimeFor(name, blob), progress);
+  }
   queue.sent += blob.size - last;
   s.textContent = 'aperçu…';
   const der = await derivatives(blob, name, info.kind);
@@ -2083,6 +2591,9 @@ $('#menuBtn').onclick = (e) => {
     isAdmin() && ['activity', 'Activité de ta famille', unseenActivity() ? `${unseenActivity()} nouveau${unseenActivity() > 1 ? 'x' : ''}` : ''],
     isAdmin() && ['notif', 'Notifications', ''],
     isAdmin() && ['usage', 'Espace utilisé et coût', ''],
+    isAdmin() && ['ai', 'Analyse sur cet appareil', aiBadge()],
+    isAdmin() && ['clean', 'Grand ménage', ''],
+    isAdmin() && !S.account && ['backup', 'Copie de secours', S.backupBadge || ''],
     isAdmin() && ['trash', 'Supprimés récemment', S.trash.length ? String(S.trash.length) : ''],
     isAdmin() && ['dups', 'Doublons', ''],
     isAdmin() && ['snap', 'Importer mes Souvenirs Snapchat', ''],
@@ -2129,7 +2640,12 @@ $('#menu').addEventListener('click', async (e) => {
       dialog(`<h2>Ton lien secret</h2><p class="copy">${esc(link)}</p><div class="row"><button class="btn primary" value="ok">OK</button></div>`);
     }
   }
-  if (act === 'logout') { store.del(KEY_STORE); lock.disable(); location.reload(); }
+  if (act === 'logout') {
+    store.del(KEY_STORE); store.del(OFF_STORE); lock.disable();
+    // photos et listes gardées pour le hors ligne : effacées de cet appareil
+    if ('caches' in window) for (const k of await caches.keys()) if (/^photoplus-(data|offline)-/.test(k)) await caches.delete(k);
+    location.reload();
+  }
   if (act === 'facelock') showFaceLockSettings();
   if (act === 'autobackup') showAutoBackupHelp();
   if (act === 'trash') openTrash();
@@ -2137,6 +2653,9 @@ $('#menu').addEventListener('click', async (e) => {
   if (act === 'notif') showNotifications();
   if (act === 'usage') import('./usage.js').then((m) => m.openUsage({ api, dialog, toast, fmtSize, esc, items: S.items, account: S.account }));
   if (act === 'dups') openDups();
+  if (act === 'ai') showAnalysis();
+  if (act === 'clean') openClean();
+  if (act === 'backup') showBackup();
 });
 
 function showAutoBackupHelp() {

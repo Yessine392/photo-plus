@@ -85,7 +85,7 @@ async function open() {
     <div class="tx-head">
       <div><h1>${esc(d.title || (d.album ? 'Album partagé' : 'Photos partagées'))}</h1>
       <div class="tx-meta">${items.length - nv} photo${items.length - nv > 1 ? 's' : ''}${nv ? `, ${nv} vidéo${nv > 1 ? 's' : ''}` : ''} · ${fmtSize(total)} · ${until}</div></div>
-      <div class="tx-actions"><button class="btn primary" id="all">Tout télécharger</button></div>
+      <div class="tx-actions">${items.filter((x) => !x.video && (x._p || x.t)).length > 2 ? '<button class="btn" id="film">🎬 Regarder en film</button>' : ''}<button class="btn primary" id="all">Tout télécharger</button></div>
     </div>
     ${d.message ? `<div class="tx-msg">${esc(d.message)}</div>` : ''}
     <div class="tx-bar" id="bar" hidden><div></div></div><p class="muted" id="prog"></p>
@@ -94,6 +94,13 @@ async function open() {
     <p class="muted" style="font-size:14px;margin-top:14px">Les fichiers sont les originaux, octet pour octet (HEIC, RAW, vidéos 4K compris).</p>`;
   $('#grid').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) viewer.open(items, +b.dataset.i); };
   $('#all').onclick = downloadAll;
+  if ($('#film')) {
+    $('#film').onclick = () => import('/film.js').then((m) => m.openFilm({
+      title: d.title || 'Souvenirs', sub: '', toast, esc,
+      items: items.filter((x) => !x.video && (x._p || x.t)),
+      preview: async (x) => x._p || x.t,
+    }));
+  }
 }
 
 // ------- téléchargements -------

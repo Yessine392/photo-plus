@@ -8,6 +8,10 @@
 #                                                                    aussi dans un gestionnaire de mots de passe :
 #                                                                    sans elles, la copie est illisible)
 # Tant que ces secrets manquent, la tâche s'arrête proprement sans rien faire.
+#
+# Facultatif, pour le voyant « Santé de la copie de secours » du site (menu ⋯) et l'alerte en cas d'échec :
+#   BACKUP_REPORT_TOKEN  (jeton affiché sur le site, menu ⋯ → Copie de secours ; il ne donne accès à aucune photo)
+#   variable SITE_URL    (Settings → Variables ; par défaut https://photo-plus-livid.vercel.app)
 name: Copie de secours
 
 on:
@@ -36,6 +40,8 @@ jobs:
       B2_BUCKET: ${{ secrets.B2_BUCKET }}
       BACKUP_PASSWORD: ${{ secrets.BACKUP_PASSWORD }}
       BACKUP_SALT: ${{ secrets.BACKUP_SALT }}
+      BACKUP_REPORT_TOKEN: ${{ secrets.BACKUP_REPORT_TOKEN }}
+      SITE_URL: ${{ vars.SITE_URL || 'https://photo-plus-livid.vercel.app' }}
     steps:
       - name: Vérifier la configuration
         id: cfg
@@ -56,8 +62,10 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone && rclone version
 
       - name: Copier (chiffré) vers Backblaze B2
+        id: copy
         if: steps.cfg.outputs.ready == 'true'
         run: |
+          echo "start=$(date +%s)" >> "$GITHUB_OUTPUT"
           export RCLONE_CONFIG_R2_TYPE=s3
           export RCLONE_CONFIG_R2_PROVIDER=Cloudflare
           export RCLONE_CONFIG_R2_ENDPOINT="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
@@ -80,3 +88,20 @@ jobs:
             --stats 2m --stats-one-line -v
           echo "### Copie de secours terminée" >> "$GITHUB_STEP_SUMMARY"
           rclone size safe: --fast-list | tee -a "$GITHUB_STEP_SUMMARY"
+          rclone size safe: --fast-list --json > /tmp/size.json || echo '{}' > /tmp/size.json
+
+      - name: Rendre compte au site (voyant de santé)
+        if: always() && steps.cfg.outputs.ready == 'true' && env.BACKUP_REPORT_TOKEN != ''
+        env:
+          OUTCOME: ${{ steps.copy.outcome }}
+          START: ${{ steps.copy.outputs.start }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          ok=false; [ "$OUTCOME" = "success" ] && ok=true
+          files=$(jq -r '.count // 0' /tmp/size.json 2>/dev/null || echo 0)
+          bytes=$(jq -r '.bytes // 0' /tmp/size.json 2>/dev/null || echo 0)
+          secs=$(( $(date +%s) - ${START:-$(date +%s)} ))
+          body=$(jq -n --argjson ok "$ok" --argjson files "${files:-0}" --argjson bytes "${bytes:-0}" --argjson seconds "$secs" \
+            --arg error "étape de copie : $OUTCOME" --arg run "$RUN_URL" '{ok:$ok, files:$files, bytes:$bytes, seconds:$seconds, error:$error, run:$run}')
+          curl -fsS -X POST "$SITE_URL/api/backup" -H "Authorization: Bearer $BACKUP_REPORT_TOKEN" -H 'Content-Type: application/json' --data "$body" \
+            || echo "::warning::Le site n'a pas reçu le compte rendu."
