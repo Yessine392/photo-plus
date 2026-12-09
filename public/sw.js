@@ -2,10 +2,10 @@
 // (menu Partager → Photo +). Les fichiers sont gardés dans IndexedDB puis envoyés par la page.
 // Mode hors ligne : l'app elle-même, la dernière liste de photos et les albums choisis (« ⬇︎ Hors ligne »)
 // restent consultables sans réseau. Les aperçus hors ligne sont rangés par app.js dans le cache OFFLINE.
-const SHELL = 'photoplus-shell-v1';
+const SHELL = 'photoplus-shell-v2';
 const DATA = 'photoplus-data-v1';
 const OFFLINE = 'photoplus-offline-v1';
-const CORE = ['/', '/style.css', '/app.js', '/viewer.js', '/media.js', '/lock.js', '/analyze.js', '/labels.js', '/resumable.js', '/vendor/exifr.js', '/icon.svg', '/icon-192.png', '/manifest.webmanifest'];
+const CORE = ['/', '/style.css', '/i18n.js', '/app.js', '/viewer.js', '/media.js', '/lock.js', '/analyze.js', '/labels.js', '/resumable.js', '/vendor/exifr.js', '/icon.svg', '/icon-192.png', '/manifest.webmanifest'];
 self.addEventListener('install', (e) => {
   self.skipWaiting();
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(CORE)).catch(() => {}));

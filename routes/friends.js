@@ -1,6 +1,6 @@
 import { handler, send, readJson } from '../lib/http.js';
 import { listAll } from '../lib/r2.js';
-import { FREE_QUOTA, FREE_POOL, QUOTA, createFriend, listAccounts, accountForUid, updateAccount, rotateKey, totalBytes, isFree } from '../lib/accounts.js';
+import { FREE_QUOTA, FREE_POOL, QUOTA, createFriend, listAccounts, accountForUid, updateAccount, rotateKey, totalBytes, isFree, publicAccount } from '../lib/accounts.js';
 import { stripeReady } from '../lib/stripe.js';
 import { siteUrl } from '../lib/site.js';
 
@@ -33,7 +33,7 @@ export default handler(async (req, res, role, ctx) => {
     }
     const people = accts.map((a) => ({
       uid: a.uid, name: a.name || null, email: a.email || null, plan: a.plan, free: !!a.free, status: a.status,
-      quota: a.quota ?? QUOTA, used: per[a.uid] || 0, created: a.created, own: !!a.storage, self: !!a.self, ownBucket: a.storage ? a.storage.bucket : null,
+      quota: a.quota ?? QUOTA, used: per[a.uid] || 0, created: a.created, own: !!a.storage, self: !!a.self, ownBucket: a.storage ? a.storage.bucket : null, b2used: a.b2used ?? null, b2usedAt: a.b2usedAt || null, purgeOn: publicAccount(a).purgeOn,
     })).sort((a, b) => (a.created < b.created ? 1 : -1));
     return send(res, 200, { ...pool(total), owner, people });
   }

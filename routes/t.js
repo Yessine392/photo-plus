@@ -1,19 +1,26 @@
-import { send, readJson } from '../lib/http.js';
-import { getWithEtag, getText, putText, listAll, makeSigner, rfc3986, main, storage } from '../lib/r2.js';
-import { accountForUid } from '../lib/accounts.js';
+import { send, readJson, BASE_RE, safeName, stamp, stableId } from '../lib/http.js';
+import { getWithEtag, getText, putText, listAll, makeSigner, rfc3986, main, storage, head } from '../lib/r2.js';
+import { accountForUid, checkRoom } from '../lib/accounts.js';
 import { storageConfig } from '../lib/byo.js';
-import { trashMap } from '../lib/trash.js';
 import { SHARE_ID_RE, checkPassword, isExpired } from '../lib/shares.js';
 import { readComments, addComment, toggleReaction, clean } from '../lib/comments.js';
 import { notifyOwner } from '../lib/push.js';
 import { siteUrl } from '../lib/site.js';
 import { guestMessage } from './comments.js';
+import { invalidate, listing } from '../lib/listcache.js';
+
+// Ajouts de la famille dans un album partagé (si le propriétaire l'a permis) : au plus 1 Go par fichier,
+// 30 Go par lien en tout, et la place de l'espace (abonné) est vérifiée comme pour ses propres envois.
+const GUEST_MAX_FILE = 1e9;
+const GUEST_MAX_TOTAL = Number(process.env.GUEST_MAX_BYTES || 30e9);
 
 // Page publique d'un lien de transfert (aucune clé secrète nécessaire, seulement l'identifiant du lien).
 //  POST { id, password?, action?: 'open' | 'download' }
 //   open     → { title, message, expires, items:[{ n, s, t, p, o, video }] }  (compte une visite)
 //   download → compte un téléchargement
 //   comment  { b, text, by } / react { b, emoji, by } → albums « famille » seulement : commentaires et réactions
+//   upload   { files: [{ name, size, date }], by } → albums famille ouverts aux ajouts : liens d'envoi direct
+//   added    { bs, by } → range dans l'album les fichiers envoyés (vérifiés dans le stockage)
 const DL_HEADER = (name) => `attachment; filename="${name.replace(/[^\x20-\x7e]|"/g, '_')}"; filename*=UTF-8''${rfc3986(name)}`;
 const isVideo = (n) => /\.(mov|mp4|m4v|3gp|webm|avi|mkv)$/i.test(n);
 
@@ -104,6 +111,8 @@ async function open(req, res) {
       return send(res, 200, r);
     }
 
+    if (action === 'upload' || action === 'added') return guestAdd(req, res, s, id, body);
+
     const remaining = s.expires ? Math.floor((Date.parse(s.expires) - Date.now()) / 1000) : Infinity;
     const signer = makeSigner({ expires: Math.max(60, Math.min(3 * 3600, remaining)) });
     const px = s.px || '';
@@ -118,9 +127,10 @@ async function open(req, res) {
       const hid = new Set(lib.hidden || []); // les photos masquées ne sortent jamais par un lien famille
       wanted = new Set(a.items.filter((b) => !hid.has(b)));
     } else wanted = new Set(s.items);
-    const trash = await trashMap(px);
-    // Liste en une fois les originaux de l'espace (plus rapide que d'interroger chaque élément).
-    const [originals, thumbs, previews] = await Promise.all([listAll(`${px}o/`), listAll(`${px}t/`), listAll(`${px}p/`)]);
+    // Liste en une fois les fichiers de l'espace (cache de 2 minutes partagé avec la photothèque, lib/listcache.js).
+    const L = await listing(px);
+    const { o: originals, t: thumbs, p: previews } = L;
+    const trash = new Set(L.x.map((o) => o.key.slice(px.length + 2)));
     const hasT = new Set(thumbs.map((o) => o.key.slice(px.length + 2, -4)));
     const hasP = new Set(previews.map((o) => o.key.slice(px.length + 2, -4)));
     const comments = s.album ? (await readComments(px).catch(() => ({ data: {} }))).data : {};
@@ -140,9 +150,88 @@ async function open(req, res) {
     }
     items.sort((a, b) => (a.d < b.d ? -1 : 1));
     await bump(id, 'views').catch(() => {});
-    send(res, 200, { title, message: s.message || '', expires: s.expires, created: s.created, album: !!s.album, comments: !!s.album, items });
+    send(res, 200, { title, message: s.message || '', expires: s.expires, created: s.created, album: !!s.album, comments: !!s.album, contrib: !!(s.album && s.contrib), items });
   } catch (e) {
     console.error(e);
     send(res, 500, { error: String(e.message || e) });
+  }
+}
+
+async function guestAdd(req, res, s, id, body) {
+  if (!s.album || !s.contrib) return send(res, 403, { error: 'Cet album ne reçoit pas de photos.' });
+  const px = s.px || '';
+  const by = clean(body.by, 40);
+  if (!by) return send(res, 400, { error: 'Indique ton prénom.' });
+  if (body.action === 'upload') {
+    const files = (Array.isArray(body.files) ? body.files : []).slice(0, 20);
+    if (!files.length) return send(res, 400, { error: 'Aucun fichier' });
+    const size = files.reduce((n, f) => n + (Number(f.size) || 0), 0);
+    if (files.some((f) => !(Number(f.size) > 0) || Number(f.size) > GUEST_MAX_FILE)) return send(res, 413, { error: 'Fichier trop gros (1 Go au plus par fichier).' });
+    if ((s.addedBytes || 0) + size > GUEST_MAX_TOTAL) return send(res, 413, { error: 'Cet album a reçu le maximum de photos possible par ce lien.' });
+    if (s.uid) {
+      const a = await accountForUid(s.uid);
+      if (!a) return send(res, 410, { error: 'Cet album n’existe plus.' });
+      const full = await checkRoom(a.a, px, size);
+      if (full) return send(res, 413, { error: 'L’espace de la personne qui partage cet album est plein.' });
+    }
+    await reserve(id, size, files.length);
+    const signer = makeSigner({ expires: 3 * 3600 });
+    const out = await Promise.all(files.map(async (f) => {
+      const name = safeName(f.name);
+      const st = stamp(f.date);
+      let b = `${st}_${stableId(name, st)}`;
+      let key = `${px}o/${b}/${name}`;
+      const ex = await head(key);
+      if (ex && ex.size === Number(f.size)) return { b, exists: true };
+      if (ex) { b = `${st}_${stableId(name, f.size, st)}`; key = `${px}o/${b}/${name}`; if (await head(key)) return { b, exists: true }; }
+      if (!BASE_RE.test(b)) return { error: 'Date invalide' };
+      return {
+        b,
+        o: signer.presign('PUT', key, { headers: { 'content-length': Number(f.size) } }),
+        t: signer.presign('PUT', `${px}t/${b}.jpg`),
+        p: signer.presign('PUT', `${px}p/${b}.jpg`),
+        m: signer.presign('PUT', `${px}m/${b}.json`),
+      };
+    }));
+    return send(res, 200, { items: out });
+  }
+  // added : les fichiers sont-ils bien arrivés ? → dans l'album
+  const bs = [...new Set((Array.isArray(body.bs) ? body.bs : []).map(String).filter((b) => BASE_RE.test(b)))].slice(0, 200);
+  const ok = [];
+  for (let i = 0; i < bs.length; i += 20) {
+    const found = await Promise.all(bs.slice(i, i + 20).map((b) => listAll(`${px}o/${b}/`).then((l) => l.length > 0).catch(() => false)));
+    bs.slice(i, i + 20).forEach((b, k) => found[k] && ok.push(b));
+  }
+  if (!ok.length) return send(res, 400, { error: 'Aucun fichier reçu' });
+  let name = '';
+  for (let i = 0; i < 4; i++) {
+    const r = await getWithEtag(`${px}state/library.json`);
+    const lib = r ? JSON.parse(r.text) : { favorites: [], albums: [] };
+    const a = (lib.albums || []).find((x) => x.id === s.album);
+    if (!a) return send(res, 410, { error: 'Cet album n’existe plus.' });
+    name = a.name;
+    a.items = [...new Set([...a.items, ...ok])];
+    a.by = { ...(a.by || {}) };
+    for (const b of ok) a.by[b] = by; // qui a ajouté quoi
+    try {
+      await putText(`${px}state/library.json`, JSON.stringify(lib), r ? { ifMatch: r.etag } : { ifNoneMatch: '*' });
+      break;
+    } catch (e) { if (e.status !== 412 || i === 3) throw e; }
+  }
+  await invalidate(px);
+  const site = siteUrl(req);
+  await notifyOwner(px, { title: `${by} a ajouté ${ok.length > 1 ? `${ok.length} photos` : 'une photo'} 📷`, body: `Dans l’album « ${name} »`, url: `${site}/?photo=${ok[0]}` }, site);
+  return send(res, 200, { ok: ok.length });
+}
+
+/** Compte la place réservée par les ajouts de la famille sur ce lien. */
+async function reserve(id, bytes, n) {
+  for (let i = 0; i < 3; i++) {
+    const r = await main.getWithEtag(`share/${id}.json`);
+    if (!r) return;
+    const sh = JSON.parse(r.text);
+    sh.addedBytes = (sh.addedBytes || 0) + bytes;
+    sh.added = (sh.added || 0) + n;
+    try { await main.putText(`share/${id}.json`, JSON.stringify(sh), { ifMatch: r.etag }); return; } catch (e) { if (e.status !== 412) return; }
   }
 }

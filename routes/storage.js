@@ -12,10 +12,17 @@ export default handler(async (req, res, role, ctx) => {
   const a = ctx.acct;
   if (!a) return send(res, 403, { error: 'Réservé aux espaces des amis' });
   if (req.method === 'GET') {
-    return send(res, 200, { storage: publicStorage(a.storage), used: a.storage ? await usedBytes(ctx.px) : 0 });
+    const used = a.storage ? await usedBytes(ctx.px) : 0;
+    if (a.storage) await updateAccount(a.uid, { b2used: used, b2usedAt: new Date().toISOString() }).catch(() => {});
+    return send(res, 200, { storage: publicStorage(a.storage), used, capFree: a.capFree !== false });
+  }
+  const body = await readJson(req);
+  if (body.action === 'cap') {
+    // « Ne jamais dépasser les 10 Go gratuits » (oui par défaut)
+    await updateAccount(a.uid, { capFree: body.on !== false });
+    return send(res, 200, { capFree: body.on !== false });
   }
   if (!isFree(a)) return send(res, 400, { error: 'Ton abonnement inclut déjà 100 Go.' });
-  const body = await readJson(req);
   if (body.action !== 'connect') return send(res, 400, { error: 'Action inconnue' });
   if (!a.storage && (await listAll(`${ctx.px}o/`)).length) {
     return send(res, 409, { error: 'Ton espace contient déjà des photos : demande à la personne qui t’a invité de les déplacer d’abord.' });

@@ -21,7 +21,7 @@ export async function openFriends({ api, dialog, toast, esc, copyText }) {
       <div class="fr-who"><b>${esc(p.name || p.email || 'Abonné')}</b>
         <span class="muted">${esc(PLAN_FR[p.plan] || p.plan || '')}${p.self ? ' · inscrit seul' : ''}${p.status === 'paused' ? ' · en pause' : ''}${!p.free && !['active', 'trialing'].includes(p.status) ? ` · ${esc(p.status)}` : ''}</span></div>
       ${p.free ? '' : `<div class="usage"><div style="width:${Math.min(100, (100 * p.used) / (p.quota || 1)).toFixed(1)}%;${p.used >= p.quota ? 'background:var(--danger)' : ''}"></div></div>`}
-      <div class="fr-line"><span class="muted">${p.free ? (p.own ? '✓ Son stockage Backblaze est branché' : 'Pas encore branché son stockage') : `${esc(fmtSize(p.used))} sur ${esc(fmtSize(p.quota))}`}</span>
+      <div class="fr-line"><span class="muted">${p.free ? (p.own ? `✓ Backblaze branché${p.b2used != null ? ` · ${esc(fmtSize(p.b2used))} sur 10 Go${p.b2used >= 9e9 ? ' ⚠️' : ''}` : ''}` : 'Pas encore branché son stockage') : `${esc(fmtSize(p.used))} sur ${esc(fmtSize(p.quota))}`}${p.purgeOn ? ` · effacé le ${esc(new Date(p.purgeOn).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' }))}` : ''}</span>
         <span class="fr-btns">
           <button class="btn sm" type="button" data-act="link">Nouveau lien</button>
           ${p.free ? `<button class="btn sm" type="button" data-act="${p.status === 'paused' ? 'resume' : 'pause'}">${p.status === 'paused' ? 'Réactiver' : 'Pause'}</button>` : ''}

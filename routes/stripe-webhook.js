@@ -38,11 +38,16 @@ export default async function webhook(req, res) {
         if (cur && cur.a.free && status === 'incomplete') break; // paiement en cours : on ne touche à rien
         if (cur && cur.a.free && !['active', 'trialing'].includes(status)) {
           // Ancien ami gratuit : à la fin de l'abonnement il retrouve son espace gratuit (rien n'est bloqué ni supprimé).
-          await updateAccount(uid, { status: 'active', plan: 'free', quota: cur.a.freeQuota || FREE_QUOTA, subStatus: status, subscription: o.id, cancelAt: null });
+          // Ses photos restées sur le bucket du site au-delà de son espace gratuit seront effacées 30 jours après (lib/retention.js).
+          await updateAccount(uid, { status: 'active', plan: 'free', quota: cur.a.freeQuota || FREE_QUOTA, subStatus: status, subscription: o.id, cancelAt: null,
+            endedAt: status === 'canceled' ? cur.a.endedAt || new Date().toISOString() : cur.a.endedAt || null, reminded: null });
         } else if (uid) {
           await updateAccount(uid, {
             ...(cur && cur.a.free ? { plan: o.metadata.plan || 'month', quota: QUOTA } : {}),
             status,
+            // fin d'abonnement : lecture seule 30 jours, puis effacement (lib/retention.js) ; reprise → on annule
+            endedAt: status === 'canceled' ? (cur && cur.a.endedAt) || new Date().toISOString() : ['active', 'trialing'].includes(status) ? null : (cur && cur.a.endedAt) || null,
+            ...(['active', 'trialing'].includes(status) ? { reminded: null } : {}),
             subscription: o.id,
             customer: o.customer,
             cancelAt: o.cancel_at ? new Date(o.cancel_at * 1000).toISOString() : null,
