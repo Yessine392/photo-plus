@@ -58,6 +58,19 @@ Tout tourne **dans le navigateur** : aucune photo n'est envoyée à un service d
 - **« Ce jour-là » chaque matin** : tâche Vercel Cron quotidienne (`/api/daily`, 8 h Paris, voir `vercel.json`) qui envoie une notification s'il y a des photos du même jour les années passées (désactivable par appareil dans ⋯ → Notifications). Variable facultative `CRON_SECRET` pour que seul Vercel puisse l'appeler.
 - **Santé de la copie de secours** (⋯ → Copie de secours) : le workflow GitHub envoie un compte rendu à `/api/backup` après chaque nuit (secret GitHub `BACKUP_REPORT_TOKEN`, valeur affichée sur le site ; il ne donne accès à aucune photo). Voyant vert/rouge, historique, et notification si une copie échoue ou n'a pas eu lieu depuis 2 jours.
 
+## Imports, famille, vérification, anglais (décembre 2026)
+
+- **Google Photos** (⋯ → Importer depuis Google Photos) : fichiers `takeout-….zip` ou dossier décompressé (`public/takeout.js`). Dates et lieux lus dans les `.json` de Google quand la photo n'a pas d'EXIF, albums Google recréés, favoris gardés.
+- **Dossier entier** (⋯ → Envoyer un dossier entier, ordinateur) : sous-dossiers compris ; un export Google ou Snapchat déposé est reconnu tout seul.
+- **Live Photos par le Raccourci** : étapes « Encoder le média » dans le mode d'emploi du Raccourci ; la vidéo est rattachée à la photo (même nom, même heure).
+- **Photos animées Android déjà envoyées** : ⋯ → Récupérer les photos animées Android (lit les 256 premiers Ko de chaque photo, extrait la vidéo si elle existe).
+- **Album famille ouvert aux ajouts** : case « Ma famille peut aussi ajouter ses photos » sur un album partagé ; 1 Go par fichier, 30 Go par lien (`GUEST_MAX_BYTES`).
+- **Vérifier mon installation** (⋯) : stockage, CORS, notifications, Raccourci, variables Vercel, tâche du matin, copie de secours (`routes/check.js`).
+- **Galerie plus rapide** : copie locale de la liste (affichage immédiat), réponse 304 si rien n'a changé, liste du bucket gardée 2 min dans `state/list-cache.json` (`lib/listcache.js`, effacée à chaque écriture).
+- **Fin d'abonnement** : lecture seule 30 jours, rappels à J-7 et J-1 (notification + bandeau), puis effacement de `u/<uid>/` par la tâche du matin (`lib/retention.js`).
+- **Amis sur Backblaze** : jauge des 10 Go gratuits, alerte à 8 Go, envois bloqués au-delà de 10 Go sauf si l'ami autorise le dépassement.
+- **English version** : ⋯ → English version (sinon la langue du navigateur). Traductions dans `scripts/i18n/en.json`, puis `python3 scripts/i18n/build.py` régénère `public/i18n.js`. Les pages légales restent en français.
+
 ## Copie de secours chez un autre hébergeur
 
 `.github/workflows/backup.yml` copie chaque nuit tout le bucket R2 vers **Backblaze B2**, chiffré par rclone crypt (contenu et noms). Secrets GitHub à créer : `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `B2_KEY_ID`, `B2_APP_KEY`, `B2_BUCKET`, `BACKUP_PASSWORD`, `BACKUP_SALT`. Sur le bucket B2 (région EU), régler le cycle de vie sur « garder les versions précédentes 30 jours ».

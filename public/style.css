@@ -766,3 +766,9 @@ details.up-box[open] summary { margin-bottom: 8px; }
 .bk-hist span { width: 14px; height: 14px; border-radius: 4px; background: #34c759; }
 .bk-hist span.ko { background: var(--danger); }
 .bk-box { background: var(--fill); border-radius: 14px; padding: 10px 14px; margin: 10px 0; }
+
+/* Vérifier mon installation */
+.checks { display: grid; gap: 10px; margin: 8px 0 4px; max-height: 60vh; overflow: auto; }
+.ck { display: grid; grid-template-columns: 26px 1fr; gap: 8px; align-items: start; padding: 10px 12px; border-radius: 14px; background: var(--card, rgba(127,127,127,.08)); }
+.ck-i { font-size: 18px; line-height: 1.3; }
+.ck .btn { margin-top: 6px; }

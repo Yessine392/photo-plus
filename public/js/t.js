@@ -85,7 +85,7 @@ async function open() {
     <div class="tx-head">
       <div><h1>${esc(d.title || (d.album ? 'Album partagé' : 'Photos partagées'))}</h1>
       <div class="tx-meta">${items.length - nv} photo${items.length - nv > 1 ? 's' : ''}${nv ? `, ${nv} vidéo${nv > 1 ? 's' : ''}` : ''} · ${fmtSize(total)} · ${until}</div></div>
-      <div class="tx-actions">${items.filter((x) => !x.video && (x._p || x.t)).length > 2 ? '<button class="btn" id="film">🎬 Regarder en film</button>' : ''}<button class="btn primary" id="all">Tout télécharger</button></div>
+      <div class="tx-actions">${d.contrib ? '<button class="btn" id="addMine">＋ Ajouter mes photos</button>' : ''}${items.filter((x) => !x.video && (x._p || x.t)).length > 2 ? '<button class="btn" id="film">🎬 Regarder en film</button>' : ''}<button class="btn primary" id="all">Tout télécharger</button></div>
     </div>
     ${d.message ? `<div class="tx-msg">${esc(d.message)}</div>` : ''}
     <div class="tx-bar" id="bar" hidden><div></div></div><p class="muted" id="prog"></p>
@@ -94,6 +94,7 @@ async function open() {
     <p class="muted" style="font-size:14px;margin-top:14px">Les fichiers sont les originaux, octet pour octet (HEIC, RAW, vidéos 4K compris).</p>`;
   $('#grid').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) viewer.open(items, +b.dataset.i); };
   $('#all').onclick = downloadAll;
+  if ($('#addMine')) $('#addMine').onclick = () => $('#addFiles').click();
   if ($('#film')) {
     $('#film').onclick = () => import('/film.js').then((m) => m.openFilm({
       title: d.title || 'Souvenirs', sub: '', toast, esc,
@@ -193,4 +194,74 @@ function setupComments() {
   // fonctions branchées après coup : la visionneuse les lit au moment où elle en a besoin
   viewerCtx.onComment = async (it, text) => { const r = await guestCall('comment', it, { text }); return r && r.comment; };
   viewerCtx.onReact = (it, emoji) => guestCall('react', it, { emoji });
+}
+
+// ------- ajouts de la famille (album ouvert aux ajouts par son propriétaire) -------
+const addInput = document.createElement('input');
+addInput.type = 'file'; addInput.id = 'addFiles'; addInput.multiple = true; addInput.hidden = true;
+addInput.accept = 'image/*,video/*,.heic,.heif,.dng,.mov,.mp4';
+document.body.appendChild(addInput);
+addInput.onchange = () => { const files = [...addInput.files]; addInput.value = ''; if (files.length) addMine(files); };
+
+function putFile(url, blob, type, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', url);
+    if (type) x.setRequestHeader('Content-Type', type);
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(e.loaded / e.total);
+    x.onload = () => (x.status >= 200 && x.status < 300 ? resolve() : reject(new Error(`HTTP ${x.status}`)));
+    x.onerror = () => reject(new Error('Réseau'));
+    x.send(blob);
+  });
+}
+
+async function addMine(files) {
+  const by = askName();
+  if (!by) return;
+  const { analyze, derivatives } = await import('/media.js');
+  const bar = $('#bar');
+  const prog = $('#prog');
+  bar.hidden = false;
+  const total = files.reduce((n, f) => n + f.size, 0);
+  let done = 0;
+  const added = [];
+  let failed = 0;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    prog.textContent = `Envoi ${i + 1} / ${files.length} · ${f.name}`;
+    try {
+      const info = await analyze(f, f.name);
+      const r = await fetch('/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, password, action: 'upload', by, files: [{ name: f.name, size: f.size, date: info.date }] }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `Erreur ${r.status}`);
+      const it = d.items[0];
+      if (it.error) throw new Error(it.error);
+      if (!it.exists) {
+        await putFile(it.o, f, f.type || '', (p) => { bar.firstElementChild.style.width = `${((100 * (done + p * f.size)) / total).toFixed(1)}%`; });
+        const der = await derivatives(f, f.name, info.kind).catch(() => null);
+        const meta = { ...info.meta, date: info.date, source: `Ajouté par ${by} (album partagé)`, addedBy: by, uploadedAt: new Date().toISOString() };
+        if (der) {
+          meta.exif = { ...(meta.exif || {}) };
+          if (!meta.exif.width) { meta.exif.width = der.width; meta.exif.height = der.height; }
+          if (der.duration) meta.duration = der.duration;
+          await Promise.all([putFile(it.t, der.thumb, 'image/jpeg'), putFile(it.p, der.preview, 'image/jpeg')]);
+        }
+        await putFile(it.m, new Blob([JSON.stringify(meta)], { type: 'application/json' }), 'application/json');
+      }
+      added.push(it.b);
+    } catch (e) {
+      console.error(e);
+      failed++;
+      toast(`${f.name} : ${e.message}`, 5000);
+    }
+    done += f.size;
+    bar.firstElementChild.style.width = `${((100 * done) / total).toFixed(1)}%`;
+  }
+  if (added.length) {
+    const r = await fetch('/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, password, action: 'added', by, bs: added }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) toast(d.error || `Erreur ${r.status}`, 6000);
+  }
+  prog.textContent = `${added.length} ajoutée${added.length > 1 ? 's' : ''} à l’album${failed ? `, ${failed} échec${failed > 1 ? 's' : ''}` : ''}. Merci ${by} !`;
+  if (added.length) setTimeout(open, 1200);
 }

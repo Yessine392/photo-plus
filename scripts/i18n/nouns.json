@@ -1,0 +1,182 @@
+{
+ "photo": [
+  "photo",
+  "photos",
+  "photos"
+ ],
+ "vidéo": [
+  "video",
+  "videos",
+  "vidéos"
+ ],
+ "élément": [
+  "item",
+  "items",
+  "éléments"
+ ],
+ "résultat": [
+  "result",
+  "results",
+  "résultats"
+ ],
+ "visite": [
+  "visit",
+  "visits",
+  "visites"
+ ],
+ "téléchargement": [
+  "download",
+  "downloads",
+  "téléchargements"
+ ],
+ "élément sélectionné": [
+  "item selected",
+  "items selected",
+  "éléments sélectionnés"
+ ],
+ "élément localisé": [
+  "item with a place",
+  "items with a place",
+  "éléments localisés"
+ ],
+ "élément déplacé": [
+  "item moved",
+  "items moved",
+  "éléments déplacés"
+ ],
+ "élément récupéré": [
+  "item recovered",
+  "items recovered",
+  "éléments récupérés"
+ ],
+ "élément effacé définitivement": [
+  "item permanently erased",
+  "items permanently erased",
+  "éléments effacés définitivement"
+ ],
+ "copie en trop": [
+  "extra copy",
+  "extra copies",
+  "copies en trop"
+ ],
+ "élément corrigé": [
+  "item fixed",
+  "items fixed",
+  "éléments corrigés"
+ ],
+ "élément masqué": [
+  "item hidden",
+  "items hidden",
+  "éléments masqués"
+ ],
+ "élément de retour": [
+  "item back",
+  "items back",
+  "éléments de retour"
+ ],
+ "photo ajoutée": [
+  "photo added",
+  "photos added",
+  "photos ajoutées"
+ ],
+ "appareil inscrit": [
+  "device registered",
+  "devices registered",
+  "appareils inscrits"
+ ],
+ "élément reçu": [
+  "item received",
+  "items received",
+  "éléments reçus"
+ ],
+ "album Google recréé": [
+  "Google album recreated",
+  "Google albums recreated",
+  "albums Google recréés"
+ ],
+ "autre fichier ignoré": [
+  "other file skipped",
+  "other files skipped",
+  "autres fichiers ignorés"
+ ],
+ "fichier": [
+  "file",
+  "files",
+  "fichiers"
+ ],
+ "photo animée récupérée": [
+  "motion photo recovered",
+  "motion photos recovered",
+  "photos animées récupérées"
+ ],
+ "envoi interrompu": [
+  "interrupted upload",
+  "interrupted uploads",
+  "envois interrompus"
+ ],
+ "favori": [
+  "favorite",
+  "favorites",
+  "favoris"
+ ],
+ "personne": [
+  "person",
+  "people",
+  "personnes"
+ ],
+ "lieu": [
+  "place",
+  "places",
+  "lieux"
+ ],
+ "souvenir": [
+  "memory",
+  "memories",
+  "souvenirs"
+ ],
+ "album": [
+  "album",
+  "albums",
+  "albums"
+ ],
+ "jour": [
+  "day",
+  "days",
+  "jours"
+ ],
+ "an": [
+  "year",
+  "years",
+  "ans"
+ ],
+ "élément sera effacé": [
+  "item will be deleted",
+  "items will be deleted",
+  "éléments seront effacés"
+ ],
+ "Go": [
+  "GB",
+  "GB",
+  "Go"
+ ],
+ "Mo": [
+  "MB",
+  "MB",
+  "Mo"
+ ],
+ "Ko": [
+  "KB",
+  "KB",
+  "Ko"
+ ],
+ "To": [
+  "TB",
+  "TB",
+  "To"
+ ],
+ "o": [
+  "B",
+  "B",
+  "o"
+ ]
+}

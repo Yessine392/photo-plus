@@ -1701,9 +1701,13 @@ async function shareAlbumFamily(album) {
     const d = dialog(`<h2>Album partagé en famille</h2>
       <p>Toute personne qui a ce lien voit l’album « ${esc(album.name)} » et peut télécharger les originaux. Elle ne peut rien modifier ni supprimer. Les photos que tu ajoutes à l’album apparaissent automatiquement.</p>
       <div class="linkrow"><input readonly value="${esc(existing.url)}"><button class="btn" type="button" id="famCopy">Copier</button></div>
-      <p class="muted" style="font-size:14px">${plural(existing.views || 0, 'visite')}, ${plural(existing.downloads || 0, 'téléchargement')}${existing.pw ? ' · protégé par mot de passe' : ''}</p>
+      <p class="muted" style="font-size:14px">${plural(existing.views || 0, 'visite')}, ${plural(existing.downloads || 0, 'téléchargement')}${existing.pw ? ' · protégé par mot de passe' : ''}${existing.added ? ` · ${plural(existing.added, 'photo ajoutée', 'photos ajoutées')} par ta famille` : ''}</p>
+      <label class="check"><input type="checkbox" id="famContrib" ${existing.contrib ? 'checked' : ''}> Ma famille peut aussi <b>ajouter</b> ses photos à l’album</label>
       <div class="row"><button class="btn danger" type="button" id="famStop">Arrêter le partage</button><button class="btn primary" value="ok">OK</button></div>`);
     d.querySelector('#famCopy').onclick = () => copyText(existing.url);
+    d.querySelector('#famContrib').onchange = async (e) => {
+      try { await api('/api/share', { method: 'POST', body: { id: existing.id, contrib: e.target.checked } }); toast(e.target.checked ? 'Ta famille peut maintenant ajouter ses photos.' : 'Ajouts de la famille coupés.'); } catch (err) { toast(err.message); e.target.checked = !e.target.checked; }
+    };
     d.querySelector('#famStop').onclick = async () => {
       try { await api(`/api/share?id=${encodeURIComponent(existing.id)}`, { method: 'DELETE' }); d.close(); toast('Partage arrêté : le lien ne fonctionne plus.'); } catch (err) { toast(err.message); }
     };
@@ -1711,11 +1715,12 @@ async function shareAlbumFamily(album) {
   }
   const form = await new Promise((resolve) => {
     const d = dialog(`<h2>Partager « ${esc(album.name)} » en famille</h2>
-      <p>Un lien en <b>lecture seule</b>, sans date de fin : ta famille voit l’album, les nouvelles photos que tu y ajoutes, et peut télécharger les originaux. Tu peux arrêter le partage à tout moment.</p>
+      <p>Un lien sans date de fin : ta famille voit l’album, les nouvelles photos que tu y ajoutes, et peut télécharger les originaux. Elle ne peut rien supprimer. Tu peux arrêter le partage à tout moment.</p>
       <label class="tr-field"><span>Mot de passe (conseillé)</span><input type="text" id="famPw" maxlength="100" autocomplete="off" placeholder="Facultatif"></label>
       <label class="tr-field"><span>Petit mot</span><textarea id="famMsg" rows="2" maxlength="1000" placeholder="Facultatif"></textarea></label>
+      <label class="check"><input type="checkbox" id="famContrib"> Ma famille peut aussi <b>ajouter</b> ses photos (en qualité originale, avec son prénom)</label>
       <div class="row"><button class="btn" value="no">Annuler</button><button class="btn primary" value="yes">Créer le lien</button></div>`,
-    (v) => resolve(v === 'yes' ? { password: d.querySelector('#famPw').value, message: d.querySelector('#famMsg').value } : null));
+    (v) => resolve(v === 'yes' ? { password: d.querySelector('#famPw').value, message: d.querySelector('#famMsg').value, contrib: d.querySelector('#famContrib').checked } : null));
   });
   if (!form) return;
   try {
@@ -1773,8 +1778,72 @@ viewer.onClosed = () => { if (history.state && history.state.viewer) history.bac
 // ---------------------------------------------------------------------------------------
 // Chargement
 // ---------------------------------------------------------------------------------------
-async function load() {
-  const data = await api('/api/list');
+// Copie locale de la dernière liste : la galerie s'affiche tout de suite, puis se met à jour en arrière-plan.
+// Le serveur répond 304 (rien à retélécharger) quand la liste n'a pas changé.
+const LIST_CACHE = 'photoplus-list-v1';
+async function keyTag() {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(S.key || ''));
+  return Array.from(new Uint8Array(d).slice(0, 8), (x) => x.toString(16).padStart(2, '0')).join('');
+}
+const listCache = {
+  async get() {
+    try {
+      const c = await caches.open(LIST_CACHE);
+      const r = await c.match(`/list-cache/${await keyTag()}`);
+      if (!r) return null;
+      return { etag: r.headers.get('x-etag'), at: Number(r.headers.get('x-at')) || 0, data: await r.json() };
+    } catch { return null; }
+  },
+  async set(etag, text) {
+    try {
+      const c = await caches.open(LIST_CACHE);
+      await c.put(`/list-cache/${await keyTag()}`, new Response(text, { headers: { 'content-type': 'application/json', 'x-etag': etag || '', 'x-at': String(Date.now()) } }));
+    } catch { /* stockage indisponible (navigation privée) */ }
+  },
+  async clear() { try { await caches.delete(LIST_CACHE); } catch { /* ignoré */ } },
+};
+async function fetchList(etag, fresh = false) {
+  const res = await fetch(fresh ? '/api/list?fresh=1' : '/api/list', { headers: { Authorization: `Bearer ${S.key}`, ...(etag ? { 'If-None-Match': etag } : {}) }, cache: 'no-store' });
+  if (res.status === 304) return { same: true };
+  const text = await res.text();
+  let data = {};
+  try { data = JSON.parse(text); } catch { /* ignoré */ }
+  if (!res.ok) {
+    const err = new Error(data.error || `Erreur ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  listCache.set(res.headers.get('etag'), text);
+  return { data };
+}
+/**
+ * Charge la liste des photos. `fast` : au démarrage, affiche d'abord la copie locale (si elle a moins
+ * de 24 h : les liens des vignettes sont valables 48 h) puis vérifie en arrière-plan.
+ */
+async function load({ fast = false } = {}) {
+  const cached = await listCache.get();
+  const fresh = cached && cached.data && Date.now() - cached.at < 24 * 3600e3;
+  if (fast && fresh) {
+    applyList(cached.data);
+    fetchList(cached.etag).then((r) => {
+      if (r.same) return;
+      applyList(r.data);
+      refreshAll();
+    }).catch((e) => {
+      if (e.status === 401) { listCache.clear(); store.del(KEY_STORE); showLock('Ce lien n’est pas (ou plus) valide.'); }
+    });
+    return;
+  }
+  let r;
+  // après un envoi ou une suppression depuis cet appareil : liste relue directement dans le stockage
+  try { r = await fetchList(fresh ? cached.etag : null, true); } catch (e) {
+    // hors ligne : la dernière liste connue, même ancienne
+    if (!e.status && cached && cached.data) { applyList(cached.data); return; }
+    throw e;
+  }
+  applyList(r.same ? cached.data : r.data);
+}
+function applyList(data) {
   S.role = data.role;
   S.account = data.account || null;
   showAccountBanner();
@@ -1938,10 +2007,15 @@ function showAccountBanner() {
   let b = $('#acctBanner');
   const a = S.account;
   const free = a && a.plan === 'free';
-  const msg = !a ? '' : a.locked
+  const purge = a && a.purgeOn && (!free || a.used > (a.quota || 0)) ? new Date(a.purgeOn) : null;
+  const msg = !a ? '' : purge
+    ? `Ton abonnement est terminé : ton espace sera effacé le ${F.dm.format(purge)}. Télécharge tes originaux (menu ⋯ → Exporter) ou reprends l’abonnement.`
+    : a.locked
     ? (free ? 'Ton espace est en pause : tu peux regarder et télécharger tes photos, mais plus en ajouter.' : 'Ton abonnement n’est plus actif : ton espace est en lecture seule. Tu peux toujours télécharger tes originaux.')
     : free && !a.storage ? 'Pour envoyer tes photos, branche ton stockage gratuit (10 Go). Touche ici, c’est 5 minutes.'
-      : free ? (S.full ? `Envoi refusé : ${S.full.error || 'ton stockage Backblaze est plein.'}` : '')
+      : free ? (S.full ? `Envoi refusé : ${S.full.error || 'ton stockage Backblaze est plein.'}`
+        : a.used >= 10e9 ? `Ton stockage gratuit Backblaze est plein (${fmtGo(a.used)} sur 10 Go). Touche ici pour voir comment faire de la place.`
+          : a.used >= 8e9 ? `Ton stockage Backblaze approche de la limite gratuite : ${fmtGo(a.used)} sur 10 Go.` : '')
         : a.used >= a.quota ? `Ton espace de ${fmtGo(a.quota)} est plein : supprime des éléments pour pouvoir en ajouter.`
           : a.used >= a.quota * 0.9 ? `Ton espace est presque plein (${fmtGo(a.used)} sur ${fmtGo(a.quota)}).` : '';
   if (!msg) { if (b) b.remove(); return; }
@@ -2007,7 +2081,8 @@ async function showAccount() {
 async function showFreeAccount(a) {
   let st = a.storage;
   let used = a.used;
-  try { const r = await api('/api/storage'); st = r.storage; if (st) used = r.used; } catch { /* infos déjà connues */ }
+  let capFree = a.capFree !== false;
+  try { const r = await api('/api/storage'); st = r.storage; if (st) used = r.used; capFree = r.capFree !== false; } catch { /* infos déjà connues */ }
   const FREE_B2 = 10e9;
   const paused = a.status === 'paused' ? '<p class="note"><b>Espace en pause</b> : tu peux regarder et télécharger tes photos, mais plus en ajouter.</p>' : '';
   if (st) {
@@ -2016,8 +2091,14 @@ async function showFreeAccount(a) {
       <p class="muted">Tes photos sont rangées dans <b>ton propre stockage Backblaze</b>, en qualité originale.</p>
       <div class="usage"><div style="width:${pct.toFixed(1)}%;${pct > 90 ? 'background:var(--danger)' : ''}"></div></div>
       <p><b>${fmtGo(used)}</b> utilisés sur les 10 Go gratuits de Backblaze</p>
-      <p class="muted" style="font-size:14px">Bucket « ${esc(st.bucket)} » (${esc(st.region)}), branché le ${esc(F.long.format(new Date(st.connected)))}. Besoin de plus de 10 Go ? Ajoute un moyen de paiement chez Backblaze : environ 0,006 € par Go et par mois au-delà.</p>
+      ${used >= 10e9 ? '<p class="note"><b>Tes 10 Go gratuits sont pleins.</b> Supprime des doublons ou des vidéos (menu ⋯ → Grand ménage), ou autorise le dépassement ci-dessous.</p>' : used >= 8e9 ? '<p class="note">Tu approches des 10 Go gratuits : pense au Grand ménage (menu ⋯).</p>' : ''}
+      <label class="check"><input type="checkbox" id="b2Cap" ${capFree ? 'checked' : ''}> Ne jamais dépasser les 10 Go gratuits (les envois sont refusés au-delà)</label>
+      <p class="muted" style="font-size:14px">Bucket « ${esc(st.bucket)} » (${esc(st.region)}), branché le ${esc(F.long.format(new Date(st.connected)))}. Pour aller au-delà de 10 Go : ajoute un moyen de paiement chez Backblaze, puis décoche la case (environ 0,006 € par Go et par mois au-delà).</p>
       <div class="row"><button class="btn primary" value="ok">OK</button></div>`);
+    const cap = document.querySelector('#b2Cap');
+    if (cap) cap.onchange = async () => {
+      try { await api('/api/storage', { method: 'POST', body: { action: 'cap', on: cap.checked } }); if (S.account) S.account.capFree = cap.checked; toast(cap.checked ? 'Limite de 10 Go activée' : 'Dépassement autorisé (payant chez Backblaze)'); } catch (e) { toast(e.message); cap.checked = !cap.checked; }
+    };
     return;
   }
   const d = dialog(`<h2>Mon espace</h2>${paused}
@@ -2231,7 +2312,7 @@ async function boot() {
   S.key = k;
   if (!S.key) return showLock();
   try {
-    await load();
+    await load({ fast: true });
     $('#lock').hidden = true;
     renderTab();
     await Promise.all([loadLib().catch(() => {}), loadPlaces().catch(() => {}), loadComments().catch(() => {}), loadMeta()]);
@@ -2247,7 +2328,7 @@ async function boot() {
     } else AI.load().then(refreshAll).catch(() => {});
     setTimeout(() => syncOffline().catch(() => {}), 4000);
   } catch (e) {
-    if (e.status === 401) { store.del(KEY_STORE); S.keyMem = null; lock.disable(); showLock('Ce lien n’est pas (ou plus) valide.'); }
+    if (e.status === 401) { listCache.clear(); store.del(KEY_STORE); S.keyMem = null; lock.disable(); showLock('Ce lien n’est pas (ou plus) valide.'); }
     else showLock(`Impossible de charger : ${e.message}`);
   }
 }
@@ -2349,6 +2430,7 @@ function pump() {
         queue.failed++;
         job.li.className = 'fail';
         job.li.querySelector('.s').textContent = e.message;
+        if (job.onDone) job.onDone(null);
         if (e.status === 413 && S.account) { S.full = e.data || { error: e.message }; showAccountBanner(); }
       })
       .finally(() => {
@@ -2366,9 +2448,10 @@ async function uploadOne(job) {
   s.textContent = 'lecture…';
   const blob = job.blob || (await job.getBlob());
   const info = await analyze(blob, name);
-  const date = job.preset?.date || info.date;
+  // date donnée par l'import (Snapchat, Google…) ; `soft` : seulement si la photo n'a pas sa propre date EXIF
+  const date = job.preset?.date && !(job.preset.soft && info.date && /^(exif|video-apple)$/.test(info.dateSource)) ? job.preset.date : info.date;
   const meta = { ...info.meta, ...(job.preset?.meta || {}), date, source: job.source || 'site web', uploadedAt: new Date().toISOString() };
-  if (job.preset?.date) meta.dateSource = job.preset.dateSource || meta.dateSource;
+  if (job.preset?.date && date === job.preset.date) meta.dateSource = job.preset.dateSource || meta.dateSource;
   let last = 0;
   const progress = (p) => {
     queue.sent += p * blob.size - last;
@@ -2377,6 +2460,7 @@ async function uploadOne(job) {
     updateQueue();
   };
   const skip = () => {
+    if (job.onDone) job.onDone(r && r.b);
     queue.skipped++;
     queue.sent += blob.size;
     job.li.className = 'skip';
@@ -2416,6 +2500,7 @@ async function uploadOne(job) {
   queue.done++;
   job.li.className = 'done';
   s.textContent = 'ajouté ✓';
+  if (job.onDone) job.onDone(r.b);
 }
 $('#queueClose').onclick = () => {
   $('#queue').hidden = true;
@@ -2452,6 +2537,12 @@ $('#fileInput').addEventListener('change', (e) => {
   enqueue(files.map((f) => ({ blob: f, name: f.name })));
 });
 
+$('#folderInput').addEventListener('change', (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (files.length) sendFolderFiles(files);
+});
+
 let dragDepth = 0;
 window.addEventListener('dragenter', (e) => {
   if (!isAdmin() || !e.dataTransfer?.types?.includes('Files')) return;
@@ -2466,19 +2557,18 @@ window.addEventListener('drop', async (e) => {
   dragDepth = 0;
   $('#drop').hidden = true;
   const files = await filesFromDrop(e.dataTransfer);
-  if (files.some((f) => /\.zip$/i.test(f.name) || f.name === 'memories_history.json')) {
-    const { openSnapImport } = await import('./snap.js');
-    openSnapImport({ dialog, enqueue, toast, files });
-    return;
-  }
-  enqueue(files.filter((f) => !/^\./.test(f.name)).map((f) => ({ blob: f, name: f.name })));
+  sendFolderFiles(files);
 });
 async function filesFromDrop(dt) {
   const entries = [...dt.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
   if (!entries.length) return [...dt.files];
   const out = [];
   const walk = async (entry) => {
-    if (entry.isFile) out.push(await new Promise((res, rej) => entry.file(res, rej)));
+    if (entry.isFile) {
+      const f = await new Promise((res, rej) => entry.file(res, rej));
+      try { Object.defineProperty(f, 'path', { value: entry.fullPath.replace(/^\//, '') }); } catch { /* ignoré */ }
+      out.push(f);
+    }
     else if (entry.isDirectory) {
       const reader = entry.createReader();
       let batch;
@@ -2566,6 +2656,152 @@ async function fixOne(it) {
   if (!der) throw new Error('Format non décodable par ce navigateur');
 }
 
+// « Vérifier mon installation » : un tour complet en un clic, avec ce qui manque et comment le régler.
+async function showCheck() {
+  const d = dialog(`<h2>Vérifier mon installation</h2><div class="checks" id="ckList"><p class="muted">Vérification en cours…</p></div>
+    <div class="row"><button class="btn" type="button" id="ckAgain">Relancer</button><button class="btn primary" value="ok">OK</button></div>`);
+  const ICON = { ok: '✅', warn: '⚠️', bad: '❌', info: 'ℹ️' };
+  const rows = [];
+  const draw = () => {
+    if (!d.open) return;
+    d.querySelector('#ckList').innerHTML = rows.map((r, i) => `<div class="ck ck-${r[0]}"><span class="ck-i">${ICON[r[0]]}</span><div><b>${esc(r[1])}</b><br><small class="muted">${esc(r[2] || '')}</small>${r[3] ? `<br><button class="btn small-txt" type="button" data-ck="${i}">${esc(r[3].label)}</button>` : ''}</div></div>`).join('') || '<p class="muted">Vérification en cours…</p>';
+  };
+  d.querySelector('#ckList').onclick = (e) => { const b = e.target.closest('[data-ck]'); if (b) { const r = rows[+b.dataset.ck]; d.close(); r[3].run(); } };
+  d.querySelector('#ckAgain').onclick = () => { d.close(); showCheck(); };
+  const add = (...r) => { rows.push(r); draw(); };
+  let srv;
+  try { srv = await api('/api/check'); } catch (e) { add('bad', 'Serveur injoignable', e.message); return; }
+  const c = srv.checks;
+  // stockage
+  add(c.storage.ok ? 'ok' : 'bad', `Stockage (${c.storage.where || 'R2'})`, c.storage.ok ? `Écriture et lecture OK en ${c.storage.ms} ms.` : `Erreur : ${c.storage.error || 'lecture différente'}. Vérifie les clés du stockage dans Vercel.`);
+  // envoi direct depuis ce navigateur (règles CORS du bucket)
+  try {
+    const r = await fetch(c.corsUrl, { method: 'PUT', body: new Blob(['ok'], { type: 'text/plain' }), headers: { 'Content-Type': 'text/plain' } });
+    add(r.ok ? 'ok' : 'bad', 'Envoi direct depuis ce site', r.ok ? 'Le stockage accepte les envois venant de cette adresse.' : `Le stockage a répondu ${r.status}.`);
+  } catch {
+    add('bad', 'Envoi direct depuis ce site', `Le stockage refuse les envois venant de ${location.origin} : ajoute cette adresse dans les règles CORS du bucket.`);
+  }
+  // notifications sur cet appareil
+  let ps = { supported: false };
+  try { ps = await pushState(); } catch { /* non pris en charge */ }
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (!ps.supported) add('warn', 'Notifications sur cet appareil', ios && !standalone ? 'Sur iPhone, ajoute d’abord Photo + à l’écran d’accueil (Partager → Sur l’écran d’accueil), puis ouvre-le depuis l’icône.' : 'Ce navigateur ne prend pas en charge les notifications.');
+  else if (ps.perm === 'denied') add('bad', 'Notifications sur cet appareil', 'Bloquées dans les réglages du navigateur pour ce site.');
+  else if (!ps.sub) add('warn', 'Notifications sur cet appareil', `Pas activées ici (${plural(c.push.devices || 0, 'appareil inscrit', 'appareils inscrits')} en tout).`, { label: 'Activer', run: showNotifications });
+  else add('ok', 'Notifications sur cet appareil', `Activées (${plural(c.push.devices || 0, 'appareil inscrit', 'appareils inscrits')}).`, { label: 'Envoyer un essai', run: async () => { try { await api('/api/push', { method: 'POST', body: { sub: ps.sub.toJSON(), test: true } }); toast('Essai envoyé : la notification doit arriver dans quelques secondes.'); } catch (e) { toast(`Échec : ${e.message}`, 6000); } } });
+  // application installée
+  add(standalone ? 'ok' : 'info', 'App sur l’écran d’accueil', standalone ? 'Ouverte comme une app.' : 'Pas installée sur cet appareil (facultatif, mais utile sur téléphone).');
+  // Raccourci iPhone : dernier envoi reçu
+  if (isAdmin()) {
+    const sc = S.items.filter((it) => it.m && /raccourci/i.test(it.m.src || ''));
+    const last = sc.reduce((m, it) => (it.u > m ? it.u : m), '');
+    add(sc.length ? 'ok' : 'info', 'Raccourci iPhone', sc.length ? `${plural(sc.length, 'élément reçu')} par le Raccourci, dernier le ${new Date(last).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' })}.` : 'Rien reçu par le Raccourci pour l’instant.', { label: 'Voir le mode d’emploi', run: showIphoneHelp });
+    const noThumb = S.items.filter((it) => !it.t).length;
+    if (noThumb) add('warn', 'Aperçus', `${plural(noThumb, 'élément')} sans aperçu (format que ce navigateur ne sait pas lire, ou en cours de préparation).`);
+  }
+  if (srv.owner) {
+    const e = c.env;
+    add(e.accountSecret ? 'ok' : 'warn', 'Secret des comptes (ACCOUNT_SECRET)', e.accountSecret ? 'Défini.' : 'Absent : si tu changes un jour ton lien administrateur, les clés Backblaze de tes amis ne seraient plus lisibles. Ajoute ACCOUNT_SECRET dans Vercel (une longue phrase aléatoire), une fois pour toutes.');
+    add(e.viewKey ? 'ok' : 'info', 'Lien consultation (VIEW_KEY)', e.viewKey ? 'Défini : ta famille peut regarder sans pouvoir modifier.' : 'Pas défini (facultatif).');
+    add(e.cronSecret ? 'ok' : 'info', 'Tâche du matin protégée (CRON_SECRET)', e.cronSecret ? 'Défini.' : 'Pas défini (facultatif) : la tâche ne fait de toute façon rien de plus d’une fois par jour.');
+    const ran = c.daily && c.daily.last;
+    add(ran ? 'ok' : 'warn', 'Tâche du matin (Ce jour-là, alertes, fins d’abonnement)', ran ? `Dernier passage : ${ran}.` : 'Jamais passée : vérifie l’onglet Cron Jobs du projet sur Vercel.');
+    const h = backupHealth(c.backup);
+    add(h.level === 'ok' ? 'ok' : h.level === 'bad' ? 'bad' : 'warn', 'Copie de secours chiffrée', h.text, { label: 'Détails', run: showBackup });
+    add(e.stripe ? 'ok' : 'info', 'Paiements Stripe', e.stripe ? 'Branchés.' : 'Pas branchés (facultatif : seulement pour vendre des espaces de 100 Go).');
+  } else if (c.account) {
+    const a = c.account;
+    if (!a.storage) add('warn', 'Stockage Backblaze', 'Pas encore branché : tu ne peux pas envoyer de photos.', { label: 'Brancher', run: showAccount });
+    else if (a.b2used != null) add(a.b2used >= 10e9 ? 'bad' : a.b2used >= 8e9 ? 'warn' : 'ok', 'Place sur Backblaze', `${fmtGo(a.b2used)} sur 10 Go gratuits${a.capFree ? ' (limite activée)' : ' (dépassement autorisé, payant)'}.`, { label: 'Mon espace', run: showAccount });
+  }
+}
+
+/** Import Google Photos : albums et favoris Google recréés une fois les fichiers envoyés. */
+async function addAlbumsAndFavs(albums, favs) {
+  await mutateLib((l) => {
+    for (const a of albums) {
+      let x = l.albums.find((y) => y.name === a.name && y.src === 'google');
+      if (!x) {
+        x = { id: 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: a.name, items: [], created: new Date().toISOString(), src: 'google' };
+        l.albums.push(x);
+      }
+      x.items = [...new Set([...x.items, ...a.items])];
+    }
+    l.favorites = [...new Set([...(l.favorites || []), ...favs])];
+  });
+  refreshAll();
+  toast(`${albums.length ? plural(albums.length, 'album Google recréé', 'albums Google recréés') : ''}${albums.length && favs.length ? ', ' : ''}${favs.length ? plural(favs.length, 'favori', 'favoris') : ''} ✓`, 6000);
+}
+const openTakeout = (files) => import('./takeout.js').then((m) => m.openTakeoutImport({ dialog, enqueue, toast, files, addAlbumsAndFavs }));
+const MEDIA_FILE = /\.(jpe?g|png|webp|heic|heif|gif|avif|tiff?|dng|cr2|cr3|nef|arw|raf|orf|rw2|mp4|mov|m4v|3gp|webm|avi|mkv|mts)$/i;
+/** Fichiers venant d'un dossier (choix « Envoyer un dossier » ou glisser-déposer) : export Google, Snapchat, ou photos. */
+async function sendFolderFiles(files) {
+  const { looksLikeTakeout } = await import('./takeout.js');
+  if (looksLikeTakeout(files)) return openTakeout(files);
+  if (files.some((f) => /\.zip$/i.test(f.name) || f.name === 'memories_history.json')) {
+    const { openSnapImport } = await import('./snap.js');
+    return openSnapImport({ dialog, enqueue, toast, files });
+  }
+  const media = files.filter((f) => !/^\./.test(f.name) && !/(^|\/)\./.test(f.webkitRelativePath || '') && (MEDIA_FILE.test(f.name) || /^(image|video)\//.test(f.type)));
+  if (!media.length) { toast('Aucune photo ni vidéo dans ce dossier.'); return; }
+  const skipped = files.length - media.length;
+  if (skipped) toast(`${plural(media.length, 'fichier')} à envoyer (${plural(skipped, 'autre fichier ignoré', 'autres fichiers ignorés')}).`, 5000);
+  enqueue(media.map((f) => ({ blob: f, name: f.name })));
+}
+
+// Photos animées Android (Motion Photos) envoyées avant que le site sache en extraire la vidéo :
+// on relit le début de chaque photo (256 Ko) et, si elle contient une vidéo, on la range à côté (v/<base>.mp4).
+const MOTION_STORE = 'photoplus.motionChecked';
+function motionCandidates() {
+  let seen;
+  try { seen = new Set(JSON.parse(store.get(MOTION_STORE) || '[]')); } catch { seen = new Set(); }
+  return S.items.filter((it) => !it.video && !it.lv && !it.live && /^(jpe?g|heic|heif)$/.test(it.ext) && !seen.has(it.b)
+    && !/apple|iphone/i.test((it.m && it.m.cam) || '') && it.s > 20000 && it.s < 80e6);
+}
+async function backfillMotion() {
+  const todo = motionCandidates();
+  if (!todo.length) { toast('Aucune photo à vérifier : tout est déjà à jour.'); return; }
+  let seen;
+  try { seen = new Set(JSON.parse(store.get(MOTION_STORE) || '[]')); } catch { seen = new Set(); }
+  const save = () => store.set(MOTION_STORE, JSON.stringify([...seen].slice(-20000)));
+  let found = 0;
+  let n = 0;
+  const marker = /MotionPhoto|MicroVideo|MotionPhoto_Data/i;
+  for (const it of todo) {
+    n++;
+    $('#subtitle').textContent = `Photos animées : ${n}/${todo.length} vérifiées, ${found} trouvée${found > 1 ? 's' : ''}…`;
+    try {
+      const f = await api(`/api/file?b=${encodeURIComponent(it.b)}`);
+      let hit = false;
+      try {
+        const head = await fetch(f.o, { headers: { Range: 'bytes=0-262143' } });
+        hit = marker.test(new TextDecoder('latin1').decode(await head.arrayBuffer()));
+        if (!hit) {
+          const tail = await fetch(f.o, { headers: { Range: 'bytes=-64' } });
+          hit = tail.status === 206 && /SEFT/.test(new TextDecoder('latin1').decode(await tail.arrayBuffer()));
+        }
+      } catch { hit = true; } // lecture partielle refusée : on vérifie sur le fichier entier
+      if (hit) {
+        const res = await fetch(f.o);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const mv = await motionVideo(await res.blob(), f.name);
+        if (mv) {
+          const { items: [r] } = await api('/api/upload', { method: 'POST', body: { items: [{ b: it.b, name: f.name, derivedOnly: true }] } });
+          await putRetry(r.v, mv, 'video/mp4');
+          found++;
+        }
+      }
+      seen.add(it.b);
+      if (n % 10 === 0) save();
+    } catch (e) { console.warn('photo animée', it.n, e); }
+  }
+  save();
+  refreshAll();
+  toast(found ? `${plural(found, 'photo animée récupérée', 'photos animées récupérées')} : touche LIVE dans la visionneuse pour les voir bouger.` : 'Aucune photo animée trouvée parmi les photos vérifiées.', 7000);
+  if (found) await reloadAll();
+}
+
 // ---------------------------------------------------------------------------------------
 // Menu « … »
 // ---------------------------------------------------------------------------------------
@@ -2587,6 +2823,7 @@ $('#menuBtn').onclick = (e) => {
     ['links', 'Mes liens de transfert', ''],
     ['export', 'Exporter toute ma photothèque', '⇩'],
     ['security', 'Sécurité et confidentialité', ''],
+    isAdmin() && ['check', 'Vérifier mon installation', ''],
     ['facelock', 'Verrouillage Face ID', lock.enabled() ? 'Activé' : ''],
     isAdmin() && ['activity', 'Activité de ta famille', unseenActivity() ? `${unseenActivity()} nouveau${unseenActivity() > 1 ? 'x' : ''}` : ''],
     isAdmin() && ['notif', 'Notifications', ''],
@@ -2596,9 +2833,13 @@ $('#menuBtn').onclick = (e) => {
     isAdmin() && !S.account && ['backup', 'Copie de secours', S.backupBadge || ''],
     isAdmin() && ['trash', 'Supprimés récemment', S.trash.length ? String(S.trash.length) : ''],
     isAdmin() && ['dups', 'Doublons', ''],
+    isAdmin() && motionCandidates().length && ['motion', 'Récupérer les photos animées Android', String(motionCandidates().length)],
+    isAdmin() && !isIOS && ['folder', 'Envoyer un dossier entier', ''],
+    isAdmin() && ['google', 'Importer depuis Google Photos', ''],
     isAdmin() && ['snap', 'Importer mes Souvenirs Snapchat', ''],
     isAdmin() && ['iphone', 'Envoyer depuis l’iPhone (Raccourci)', ''],
     isAdmin() && ['autobackup', 'Sauvegarde automatique de l’iPhone', ''],
+    ['lang', window.PP_LANG === 'en' ? 'Version française' : 'English version', window.PP_LANG === 'en' ? 'FR' : 'EN'],
     ['install', 'Installer l’app sur ce téléphone', ''],
     ['link', 'Copier le lien secret', ''],
     ['logout', 'Oublier le lien sur cet appareil', ''],
@@ -2621,11 +2862,15 @@ $('#menu').addEventListener('click', async (e) => {
   }
   if (act === 'snap') { const { openSnapImport } = await import('./snap.js'); openSnapImport({ dialog, enqueue, toast }); }
   if (act === 'iphone') showIphoneHelp();
+  if (act === 'google') openTakeout();
+  if (act === 'folder') $('#folderInput').click();
   if (act === 'account') showAccount();
   if (act === 'friends') openFriendsPanel();
   if (act === 'links') showTransfers();
   if (act === 'export') import('./export.js').then((m) => m.openExport({ api, dialog, toast, fmtSize, esc, lib: S.lib, byB: S.byB }));
   if (act === 'security') showSecurity();
+  if (act === 'check') showCheck();
+  if (act === 'lang' && window.ppSetLang) window.ppSetLang(window.PP_LANG === 'en' ? 'fr' : 'en');
   if (act === 'install') {
     if (installPrompt) { installPrompt.prompt(); installPrompt = null; } else {
       dialog(`<h2>Installer Photo +</h2>
@@ -2641,7 +2886,7 @@ $('#menu').addEventListener('click', async (e) => {
     }
   }
   if (act === 'logout') {
-    store.del(KEY_STORE); store.del(OFF_STORE); lock.disable();
+    store.del(KEY_STORE); store.del(OFF_STORE); lock.disable(); await listCache.clear();
     // photos et listes gardées pour le hors ligne : effacées de cet appareil
     if ('caches' in window) for (const k of await caches.keys()) if (/^photoplus-(data|offline)-/.test(k)) await caches.delete(k);
     location.reload();
@@ -2653,6 +2898,7 @@ $('#menu').addEventListener('click', async (e) => {
   if (act === 'notif') showNotifications();
   if (act === 'usage') import('./usage.js').then((m) => m.openUsage({ api, dialog, toast, fmtSize, esc, items: S.items, account: S.account }));
   if (act === 'dups') openDups();
+  if (act === 'motion') backfillMotion();
   if (act === 'ai') showAnalysis();
   if (act === 'clean') openClean();
   if (act === 'backup') showBackup();
@@ -2675,6 +2921,7 @@ function showAutoBackupHelp() {
       <li>Choisis par exemple <code>3:00</code>, <strong>Tous les jours</strong>, puis coche <strong>Exécuter immédiatement</strong> (et désactive « Me notifier lors de l’exécution » si tu préfères).</li>
       <li>Action : <strong>Exécuter le raccourci</strong> → « Photo + auto ».</li>
     </ol>
+    <p class="note">Les Live Photos gardent leur vidéo si tu as ajouté les étapes « Live Photos » au raccourci « Photo + » avant de le dupliquer.</p>
     <p class="note">Conseils : laisse l’iPhone en charge et en Wi-Fi la nuit. Si des photos sont encore « optimisées » dans iCloud, l’iPhone télécharge d’abord l’original, ce qui peut prendre du temps la première fois. Les aperçus sont préparés à la prochaine ouverture de Photo +.</p>
     <div class="row"><button class="btn primary" value="ok">OK</button></div>`);
 }
@@ -2695,6 +2942,14 @@ function showIphoneHelp() {
       <li><strong>Obtenir la valeur du dictionnaire</strong> pour la clé <code>exists</code>, puis <strong>Si</strong> la valeur <em>est</em> <code>0</code> (ou « Faux ») :</li>
       <li>dans le « Si » : <strong>Obtenir la valeur du dictionnaire</strong> pour la clé <code>url</code> (du résultat de l’étape 7), puis <strong>Obtenir le contenu de l’URL</strong> : URL = <em>Valeur du dictionnaire</em>, méthode <em>PUT</em>, corps <em>Fichier</em> = <em>Élément répété</em>.</li>
     </ol>
+    <p><strong>Live Photos</strong> (facultatif, pour garder aussi la petite vidéo) : toujours dans le « Si », après l’étape 9 :</p>
+    <ol start="10">
+      <li><strong>Obtenir les détails des images</strong> → <em>Type de photo</em> de <em>Élément répété</em>, puis <strong>Si</strong> <em>Type de photo</em> <em>contient</em> <code>Live</code> :</li>
+      <li><strong>Encoder le média</strong> : <em>Élément répété</em> (taille : <em>Passthrough</em>, « Audio seulement » désactivé). Ça donne la vidéo de la Live Photo.</li>
+      <li><strong>Remplacer le texte</strong> : dans le <em>Nom</em> (étape 6), remplace <code>\\.[A-Za-z]+$</code> par <code>.MOV</code> (active « Expression régulière »).</li>
+      <li>Recommence les étapes 7 à 9 avec <code>name</code> = <em>Texte mis à jour</em>, la même <code>date</code>, et pour le PUT le corps <em>Média encodé</em>.</li>
+    </ol>
+    <p class="note">Le site reconnaît tout seul la vidéo (même nom, même heure) et affiche le bouton LIVE sur la photo. La photo reste l’original exact ; la vidéo est réencodée par l’iPhone, sans perte visible. Si ton iPhone n’a pas « Type de photo », choisis « Type de média ».</p>
     <p class="note">Le « Si » évite de renvoyer un fichier déjà sauvegardé : c’est ce qui permet la <strong>sauvegarde automatique quotidienne</strong> (menu ⋯).</p>
     <p class="note">Ensuite : Photos → sélectionne des photos/vidéos → Partager → « Photo + ». Les aperçus sont préparés automatiquement à la prochaine ouverture du site. Garde ce raccourci pour toi : il contient ta clé.</p>
     <div class="row"><button class="btn" value="copy">Copier l’en-tête</button><button class="btn primary" value="ok">OK</button></div>`, (v) => {

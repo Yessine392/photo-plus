@@ -4,11 +4,13 @@ import { main } from '../lib/r2.js';
 import { notifyOwner } from '../lib/push.js';
 import { siteUrl } from '../lib/site.js';
 import { BASE_RE } from '../lib/http.js';
+import { runRetention } from '../lib/retention.js';
 
 /**
  * Tâche quotidienne (Vercel Cron, chaque matin, voir vercel.json) pour l'espace du propriétaire :
  *  - « Ce jour-là » : une notification s'il y a des photos prises le même jour les années passées ;
- *  - alerte si la copie de secours de la nuit n'a pas marché (voir routes/backup.js).
+ *  - alerte si la copie de secours de la nuit n'a pas marché (voir routes/backup.js) ;
+ *  - fin d'abonnement : rappels puis effacement 30 jours après (lib/retention.js).
  * Sans danger si quelqu'un l'appelle : au plus une fois par jour. Avec CRON_SECRET (variable Vercel),
  * seul Vercel peut l'appeler.
  */
@@ -80,6 +82,11 @@ export default async function daily(req, res) {
         out.backupAlert = await notifyOwner('', { title: 'Copie de secours ⚠️', body: `La copie de secours n’a pas réussi ${since}. Touche pour voir.`, url: `${site}/?sauvegarde=1` }, site);
       }
     }
+    try {
+      out.retention = await runRetention(site);
+    } catch (e) { console.error('retention', e); out.retention = { error: e.message }; }
+    st.ran = { at: new Date().toISOString(), retention: out.retention };
+    await main.putText(FILE, JSON.stringify(st)).catch(() => {});
     send(res, 200, out);
   } catch (e) {
     console.error(e);
