@@ -3,6 +3,7 @@ import { send, readJson } from '../lib/http.js';
 import { createFriend, newUid, FREE_QUOTA } from '../lib/accounts.js';
 import { connectB2 } from '../lib/byo.js';
 import { siteUrl } from '../lib/site.js';
+import { take, tooMany } from '../lib/ratelimit.js';
 
 // Inscription libre (sans invitation) : prénom + clé Backblaze de la personne.
 // Le compte n'est créé que si la clé marche : ses photos vont chez elle, rien n'est stocké chez le propriétaire
@@ -18,6 +19,7 @@ export default async function signup(req, res) {
     if (req.method === 'GET') return send(res, 200, { open: open() });
     if (req.method !== 'POST') return send(res, 405, { error: 'Méthode non autorisée' });
     if (!open()) return send(res, 403, { error: 'Les inscriptions sont fermées pour le moment.' });
+    if (!(await take('signup', req))) return tooMany(res, send); // 5 inscriptions par heure et par connexion
     const body = await readJson(req);
     const name = cleanName(body.name);
     if (!name) return send(res, 400, { error: 'Indique ton prénom.' });

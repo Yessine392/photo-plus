@@ -5,6 +5,8 @@ import { notifyOwner } from '../lib/push.js';
 import { siteUrl } from '../lib/site.js';
 import { BASE_RE } from '../lib/http.js';
 import { runRetention } from '../lib/retention.js';
+import { purgeAuth } from '../lib/auth.js';
+import { purgeOld } from '../lib/ratelimit.js';
 
 /**
  * Tâche quotidienne (Vercel Cron, chaque matin, voir vercel.json) pour l'espace du propriétaire :
@@ -85,6 +87,9 @@ export default async function daily(req, res) {
     try {
       out.retention = await runRetention(site);
     } catch (e) { console.error('retention', e); out.retention = { error: e.message }; }
+    try {
+      out.cleanup = { sessions: await purgeAuth(), counters: await purgeOld() };
+    } catch (e) { console.error('ménage', e); }
     st.ran = { at: new Date().toISOString(), retention: out.retention };
     await main.putText(FILE, JSON.stringify(st)).catch(() => {});
     send(res, 200, out);

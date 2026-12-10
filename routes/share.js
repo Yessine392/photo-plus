@@ -15,6 +15,8 @@ const MAX_ITEMS = 2000;
 
 export default handler(async (req, res, role, { px, acct }) => {
   const site = siteUrl(req);
+  // les liens donnent accès aux originaux (et parfois le droit d'ajouter des photos) : propriétaire de l'espace seulement
+  if (role !== 'admin') return send(res, 403, { error: 'Accès en lecture seule' });
   if (req.method === 'GET') {
     const objs = await listAll(`${px}shares/`);
     const shares = (await Promise.all(objs.map(async (o) => {
@@ -28,7 +30,6 @@ export default handler(async (req, res, role, { px, acct }) => {
     shares.sort((a, b) => (a.created < b.created ? 1 : -1));
     return send(res, 200, { shares });
   }
-  if (role !== 'admin') return send(res, 403, { error: 'Accès en lecture seule' });
   if (req.method === 'DELETE') {
     const id = new URL(req.url, 'http://x').searchParams.get('id') || '';
     if (!SHARE_ID_RE.test(id)) return send(res, 400, { error: 'Lien invalide' });

@@ -8,6 +8,7 @@ import { notifyOwner } from '../lib/push.js';
 import { siteUrl } from '../lib/site.js';
 import { guestMessage } from './comments.js';
 import { invalidate, listing } from '../lib/listcache.js';
+import { blocked, hit, memLimited, ipTag, tooMany } from '../lib/ratelimit.js';
 
 // Ajouts de la famille dans un album partagé (si le propriétaire l'a permis) : au plus 1 Go par fichier,
 // 30 Go par lien en tout, et la place de l'espace (abonné) est vérifiée comme pour ses propres envois.
@@ -50,6 +51,7 @@ export default async function t(req, res) {
   // Le lien est indexé dans le bucket du site ; les photos d'un ami qui a son propre stockage sont chez lui.
   try {
     if (req.method !== 'POST') return send(res, 405, { error: 'Méthode non autorisée' });
+    if (memLimited('t:' + ipTag(req), 300, 60000)) return tooMany(res, send);
     const body = await readJson(req);
     req.body = body;
     const id = body.id;
@@ -82,9 +84,11 @@ async function open(req, res) {
     if (s.pw && s.lockUntil && Date.parse(s.lockUntil) > Date.now()) {
       return send(res, 429, { error: 'Trop d’essais de mot de passe. Réessaie dans un quart d’heure.' });
     }
+    // mots de passe essayés sur de nombreux liens depuis la même connexion : bloqués une heure
+    if (s.pw && password && (await blocked('sharepw', req))) return tooMany(res, send);
     if (!checkPassword(password, s.pw)) {
       await new Promise((ok) => setTimeout(ok, 600)); // freine les essais en rafale
-      if (password) await failedAttempt(id).catch(() => {});
+      if (password) await Promise.all([failedAttempt(id).catch(() => {}), hit('sharepw', req)]);
       return send(res, 401, { needPassword: true, wrong: !!password, title: s.title || '' });
     }
     if (action === 'download') { await bump(id, 'downloads'); return send(res, 200, { ok: true }); }

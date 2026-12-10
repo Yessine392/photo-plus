@@ -1,5 +1,6 @@
 import { handler, send, readJson } from '../lib/http.js';
 import { getWithEtag, putText } from '../lib/r2.js';
+import { libraryForViewer } from '../lib/trash.js';
 
 // Petits fichiers d'état partagés entre appareils :
 //  library : favoris, albums, photos masquées, dates et lieux corrigés
@@ -20,6 +21,8 @@ export default handler(async (req, res, role, { px }) => {
     const r = await getWithEtag(key);
     let data = null;
     try { data = r ? JSON.parse(r.text) : null; } catch { data = null; }
+    // lien consultation : l'album « Masqués » n'existe pas pour lui
+    if (role !== 'admin' && name === 'library') data = libraryForViewer(data);
     return send(res, 200, { data, etag: r ? r.etag : null });
   }
   if (role !== 'admin') return send(res, 403, { error: 'Accès en lecture seule' });

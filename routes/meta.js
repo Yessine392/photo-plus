@@ -1,5 +1,6 @@
 import { handler, send, BASE_RE } from '../lib/http.js';
 import { listAll, getWithEtag, putText, makeSigner } from '../lib/r2.js';
+import { forbiddenFor } from '../lib/trash.js';
 
 // Index compact des métadonnées (lieu, dimensions, appareil…) de toutes les photos.
 // Reconstruit de façon incrémentale : seuls les m/<base>.json nouveaux ou modifiés sont relus.
@@ -58,6 +59,7 @@ export default handler(async (req, res, role, { px }) => {
     await putText(CACHE, JSON.stringify(cache)).catch((e) => console.warn('cache index', e.message));
   }
   const out = {};
-  for (const [b, v] of Object.entries(cache.e)) out[b] = v.d;
+  const no = await forbiddenFor(role, px);
+  for (const [b, v] of Object.entries(cache.e)) if (!no || !no.has(b)) out[b] = v.d;
   send(res, 200, { index: out, pending: todo.filter(([b]) => !cache.e[b]).length });
 });

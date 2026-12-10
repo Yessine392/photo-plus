@@ -104,8 +104,12 @@
       <button class="btn primary" id="faceBtn" type="button"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9.5v1M15 9.5v1M12 9.5v4h-1M9.5 16a3.5 3.5 0 0 0 5 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Déverrouiller</button>
       <button class="linkbtn" id="faceAlt" type="button">Utiliser mon lien secret à la place</button>
     </div>
+    <div class="passbox" id="passBox" hidden>
+      <button class="btn primary" id="passBtn" type="button"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9.5v1M15 9.5v1M12 9.5v4h-1M9.5 16a3.5 3.5 0 0 0 5 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Se connecter avec une passkey</button>
+      <small class="muted">Face ID, Touch ID, empreinte ou code de l’appareil</small>
+    </div>
     <form id="keyForm">
-      <input id="keyInput" type="password" autocomplete="off" placeholder="…ou colle le lien ou la clé ici" aria-label="Clé secrète">
+      <input id="keyInput" type="password" autocomplete="off" placeholder="…ou colle ton lien secret ou un code de secours" aria-label="Lien secret ou code de secours">
       <button class="btn primary">Entrer</button>
     </form>
     <p class="err" id="lockErr"></p>

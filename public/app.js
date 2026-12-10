@@ -2028,11 +2028,18 @@ function showAccountBanner() {
   }
   b.textContent = msg;
 }
+function openDevicesDialog() {
+  import('./devices.js').then((m) => m.openDevices({
+    api, dialog, toast, esc,
+    onLoggedOut: async () => { store.del(KEY_STORE); S.keyMem = null; lock.disable(); await listCache.clear(); location.reload(); },
+  })).catch((e) => toast(e.message));
+}
 function showSecurity() {
   const owner = !S.account;
   const d = dialog(`<h2>Sécurité</h2>
     <ul class="sec-list">
-      <li><b>Lien secret</b> : sans lui, rien n’est accessible. Il n’est jamais envoyé dans l’adresse au serveur ni aux sites tiers.</li>
+      <li><b>Connexion</b> : par passkey (Face ID, Touch ID, empreinte), ou par ton lien secret, que tu peux désactiver. Chaque appareil a sa propre session, visible et révocable dans ⋯ → Connexion et appareils ; codes de secours si tu perds tout.</li>
+      <li><b>Freins anti-abus</b> : essais de liens, de codes et de mots de passe limités par connexion.</li>
       <li><b>Stockage privé</b> chez Cloudflare (Europe) : aucune photo n’est publique ; chaque affichage utilise un lien signé qui expire vite (1 h pour les originaux, 48 h pour les vignettes).</li>
       <li><b>Chiffré en transit</b> (HTTPS forcé) et <b>au repos</b> (chiffrement AES-256 de Cloudflare R2).</li>
       <li><b>Protection du site</b> : politique de sécurité stricte (CSP) qui bloque tout script étranger, pas d’intégration dans d’autres sites, aucun traceur ni publicité.</li>
@@ -2042,16 +2049,16 @@ function showSecurity() {
       <li><b>Copie de secours</b> : chaque nuit, une deuxième copie chiffrée est faite chez un autre hébergeur (si elle est configurée).</li>
     </ul>
     ${owner
-      ? '<p class="muted">Ton lien a fuité ou un appareil a été perdu ? Change la variable <code>ADMIN_KEY</code> dans Vercel (Settings → Environment Variables) puis redéploie : l’ancien lien cesse de fonctionner partout.</p>'
-      : '<p class="muted">Ton lien a fuité ou un appareil a été perdu ? Remplace-le : l’ancien cesse immédiatement de fonctionner, sur tous les appareils.</p>'}
+      ? '<p class="muted">Un appareil perdu ? Déconnecte-le dans ⋯ → Connexion et appareils. Ton lien a fuité ? Désactive-le au même endroit, ou change la variable <code>ADMIN_KEY</code> dans Vercel puis redéploie : toutes les sessions ouvertes avec l’ancien lien sont fermées (vérifie aussi la liste de tes passkeys).</p>'
+      : '<p class="muted">Ton lien a fuité ou un appareil a été perdu ? Remplace-le : l’ancien cesse immédiatement de fonctionner et tous tes autres appareils sont déconnectés. Tes passkeys et codes de secours sont alors à refaire.</p>'}
     <div class="row"><button class="btn" value="no">Fermer</button>${owner ? '' : '<button class="btn danger" type="button" id="rotBtn">Changer mon lien secret</button>'}</div>`);
   const rb = d.querySelector('#rotBtn');
   if (rb) rb.onclick = async () => {
     rb.disabled = true;
     try {
       const r = await api('/api/account', { method: 'POST', body: { action: 'rotate' } });
-      S.key = r.key;
-      if (lock.mode() === 'prf') { S.keyMem = r.key; await lock.rewrap(r.key).catch(() => { lock.disable(); store.set(KEY_STORE, r.key); }); } else store.set(KEY_STORE, r.key);
+      // avec une session, cet appareil reste connecté ; avec l'ancienne clé, on passe à la nouvelle
+      if (!(S.key && S.key.startsWith('ps_'))) { S.key = r.key; await keepToken(r.key); }
       const d2 = dialog(`<h2>Nouveau lien secret ✓</h2><p>L’ancien ne fonctionne plus. Ouvre ce nouveau lien sur tes autres appareils et garde-le précieusement.</p>
         <div class="linkrow"><input readonly value="${esc(r.link)}"><button class="btn" type="button" id="rotCopy">Copier</button></div>
         <div class="row"><button class="btn primary" value="ok">OK</button></div>`);
@@ -2227,6 +2234,7 @@ function showLock(msg = '') {
   $('#lock').hidden = false;
   $('#faceBox').hidden = true;
   $('#keyForm').hidden = false;
+  $('#passBox').hidden = !(window.PublicKeyCredential && navigator.credentials);
   $('#lockLead').textContent = 'Ouvre ton lien secret pour voir les photos.';
   $('#lockErr').textContent = msg;
 }
@@ -2237,6 +2245,7 @@ function showLock(msg = '') {
 const RELOCK_MS = 3 * 60 * 1000;
 function showFaceLock() {
   $('#lock').hidden = false;
+  $('#passBox').hidden = true;
   $('#faceBox').hidden = false;
   $('#keyForm').hidden = true;
   $('#lockLead').textContent = 'Photo + est verrouillé sur cet appareil.';
@@ -2295,26 +2304,81 @@ async function showFaceLockSettings() {
     toast('Verrou Face ID désactivé sur cet appareil.');
   };
 }
-$('#keyForm').addEventListener('submit', (e) => {
+$('#keyForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   let k = $('#keyInput').value.trim();
   const m = /[#&](?:k|cle)=([^&]+)/.exec(k);
   if (m) k = decodeURIComponent(m[1]);
   if (!k) return;
+  if (/^PP-?(OWNER|[A-F0-9]{16})-/i.test(k.replace(/\s+/g, ''))) {
+    // code de secours : connexion, puis proposition d'ajouter une passkey
+    $('#lockErr').textContent = '';
+    try {
+      const { recover } = await import('./devices.js');
+      const r = await recover(k);
+      await keepToken(r.token);
+      S.unlocked = true;
+      S.afterRecover = true;
+      $('#keyInput').value = '';
+      boot();
+    } catch (err) { $('#lockErr').textContent = err.message; }
+    return;
+  }
   store.set(KEY_STORE, k);
   S.unlocked = true;
   boot();
 });
+$('#passBtn').onclick = async () => {
+  $('#lockErr').textContent = '';
+  try {
+    const { passkeyLogin } = await import('./devices.js');
+    const r = await passkeyLogin();
+    await keepToken(r.token);
+    S.unlocked = true;
+    boot();
+  } catch (e) {
+    $('#lockErr').textContent = e.name === 'NotAllowedError' ? 'Connexion annulée (ou aucune passkey Photo + sur cet appareil).' : e.message;
+  }
+};
+/** Garde le jeton de session sur l'appareil (chiffré par le verrou Face ID s'il est actif). */
+async function keepToken(token) {
+  if (lock.mode() === 'prf') {
+    S.keyMem = token;
+    store.del(KEY_STORE);
+    await lock.rewrap(token).catch(() => { lock.disable(); store.set(KEY_STORE, token); });
+  } else store.set(KEY_STORE, token);
+}
+/**
+ * Ancien lien secret (ou lien « connecter un appareil ») : échangé contre une session propre à cet appareil.
+ * La clé elle-même n'est alors plus gardée. Hors ligne ou erreur serveur : on garde la clé telle quelle.
+ */
+async function upgradeKey(k) {
+  if (!k || k.startsWith('ps_')) return k;
+  try {
+    const { exchange } = await import('./devices.js');
+    const r = await exchange(k);
+    await keepToken(r.token);
+    return r.token;
+  } catch (e) {
+    if (e.status === 401) throw e;
+    return k; // trop d'essais depuis cette connexion, hors ligne… : l'ancienne clé marche encore
+  }
+}
 
 async function boot() {
-  const k = readKeyFromUrl();
+  let k = readKeyFromUrl();
   if (lock.enabled() && !S.unlocked) return showFaceLock();
+  try { k = await upgradeKey(k); } catch (e) {
+    store.del(KEY_STORE); S.keyMem = null;
+    return showLock(e.message);
+  }
   S.key = k;
   if (!S.key) return showLock();
   try {
     await load({ fast: true });
     $('#lock').hidden = true;
     renderTab();
+    if (S.afterRecover) { S.afterRecover = false; toast('Code de secours utilisé ✓ Ajoute une passkey sur cet appareil, et refais des codes s’il t’en reste peu.', 7000); openDevicesDialog(); }
     await Promise.all([loadLib().catch(() => {}), loadPlaces().catch(() => {}), loadComments().catch(() => {}), loadMeta()]);
     refreshAll();
     updateActivityDot();
@@ -2328,8 +2392,10 @@ async function boot() {
     } else AI.load().then(refreshAll).catch(() => {});
     setTimeout(() => syncOffline().catch(() => {}), 4000);
   } catch (e) {
-    if (e.status === 401) { listCache.clear(); store.del(KEY_STORE); S.keyMem = null; lock.disable(); showLock('Ce lien n’est pas (ou plus) valide.'); }
-    else showLock(`Impossible de charger : ${e.message}`);
+    if (e.status === 401) {
+      listCache.clear(); store.del(KEY_STORE); S.keyMem = null; lock.disable();
+      showLock(e.data && e.data.linkOff ? e.message : S.key && S.key.startsWith('ps_') ? 'Cet appareil a été déconnecté (ou la session a expiré). Connecte-toi à nouveau.' : 'Ce lien n’est pas (ou plus) valide.');
+    } else showLock(`Impossible de charger : ${e.message}`);
   }
 }
 /** Ouverture depuis une notification : /?photo=<base> ouvre la photo sur ses commentaires. */
@@ -2823,6 +2889,7 @@ $('#menuBtn').onclick = (e) => {
     ['links', 'Mes liens de transfert', ''],
     ['export', 'Exporter toute ma photothèque', '⇩'],
     ['security', 'Sécurité et confidentialité', ''],
+    ['devices', 'Connexion et appareils', S.key && S.key.startsWith('ps_') ? '' : '⚠︎'],
     isAdmin() && ['check', 'Vérifier mon installation', ''],
     ['facelock', 'Verrouillage Face ID', lock.enabled() ? 'Activé' : ''],
     isAdmin() && ['activity', 'Activité de ta famille', unseenActivity() ? `${unseenActivity()} nouveau${unseenActivity() > 1 ? 'x' : ''}` : ''],
@@ -2841,8 +2908,8 @@ $('#menuBtn').onclick = (e) => {
     isAdmin() && ['autobackup', 'Sauvegarde automatique de l’iPhone', ''],
     ['lang', window.PP_LANG === 'en' ? 'Version française' : 'English version', window.PP_LANG === 'en' ? 'FR' : 'EN'],
     ['install', 'Installer l’app sur ce téléphone', ''],
-    ['link', 'Copier le lien secret', ''],
-    ['logout', 'Oublier le lien sur cet appareil', ''],
+    isAdmin() && ['link', 'Connecter un autre appareil', ''],
+    ['logout', 'Me déconnecter de cet appareil', ''],
   ].filter((x) => x !== false);
   m.innerHTML = items.map((x) => (x ? `<button data-act="${x[0]}"><span>${x[1]}</span><span class="muted">${x[2]}</span></button>` : '<hr>')).join('');
   m.hidden = false;
@@ -2880,12 +2947,19 @@ $('#menu').addEventListener('click', async (e) => {
     }
   }
   if (act === 'link') {
-    const link = `${location.origin}/#k=${encodeURIComponent(S.key)}`;
-    try { await navigator.clipboard.writeText(link); toast(isAdmin() ? 'Lien administrateur copié : ne le partage pas.' : 'Lien copié'); } catch {
-      dialog(`<h2>Ton lien secret</h2><p class="copy">${esc(link)}</p><div class="row"><button class="btn primary" value="ok">OK</button></div>`);
-    }
+    // lien à usage unique, valable 10 minutes (le lien secret n'est plus jamais recopié)
+    try {
+      const r = await api('/api/auth', { method: 'POST', body: { action: 'pair' } });
+      const d = dialog(`<h2>Connecter un autre appareil</h2><p>Ouvre ce lien sur l’autre appareil. Il marche <b>une seule fois</b> et <b>pendant 10 minutes</b>.</p>
+        <div class="linkrow"><input readonly value="${esc(r.link)}"><button class="btn" type="button" id="pcp">Copier</button></div>
+        <div class="row"><button class="btn primary" value="ok">OK</button></div>`);
+      d.querySelector('#pcp').onclick = () => copyText(r.link);
+    } catch (e) { toast(e.message); }
   }
+  if (act === 'devices') openDevicesDialog();
   if (act === 'logout') {
+    // la session est fermée côté serveur : le jeton ne vaut plus rien, même copié
+    if (S.key && S.key.startsWith('ps_')) await api('/api/auth', { method: 'POST', body: { action: 'logout' } }).catch(() => {});
     store.del(KEY_STORE); store.del(OFF_STORE); lock.disable(); await listCache.clear();
     // photos et listes gardées pour le hors ligne : effacées de cet appareil
     if ('caches' in window) for (const k of await caches.keys()) if (/^photoplus-(data|offline)-/.test(k)) await caches.delete(k);
@@ -2928,7 +3002,7 @@ function showAutoBackupHelp() {
 
 function showIphoneHelp() {
   const url = `${location.origin}/api/shortcut`;
-  dialog(`
+  const d = dialog(`
     <h2>Raccourci iPhone « Photo + »</h2>
     <p>Il apparaît dans le menu <strong>Partager</strong> de l’app Photos et envoie les fichiers d’origine, sans conversion.</p>
     <ol>
@@ -2938,7 +3012,7 @@ function showIphoneHelp() {
       <li><strong>Obtenir les détails des images</strong> → <em>Date de la prise de vue</em> de <em>Élément répété</em>.</li>
       <li><strong>Formater la date</strong> → format <em>Personnalisé</em> : <code>yyyy-MM-dd HH:mm:ss</code>.</li>
       <li><strong>Obtenir le nom</strong> de <em>Élément répété</em> (avec l’extension, ex. IMG_1234.HEIC).</li>
-      <li><strong>Obtenir le contenu de l’URL</strong> : URL <code>${esc(url)}</code>, méthode <em>POST</em>, en-tête <code>Authorization</code> = <code class="copy">Bearer ${esc(S.key)}</code>, corps <em>JSON</em> avec <code>name</code> = Nom et <code>date</code> = Date formatée.</li>
+      <li><strong>Obtenir le contenu de l’URL</strong> : URL <code>${esc(url)}</code>, méthode <em>POST</em>, en-tête <code>Authorization</code> = <code class="copy" id="scTok">Bearer … (touche « Créer le jeton » en bas)</code>, corps <em>JSON</em> avec <code>name</code> = Nom et <code>date</code> = Date formatée${S.account && !(S.account.storage) ? ', et <code>size</code> = <em>Taille du fichier</em> (action <strong>Obtenir les détails des fichiers</strong>), obligatoire pour les espaces 100 Go' : ''}.</li>
       <li><strong>Obtenir la valeur du dictionnaire</strong> pour la clé <code>exists</code>, puis <strong>Si</strong> la valeur <em>est</em> <code>0</code> (ou « Faux ») :</li>
       <li>dans le « Si » : <strong>Obtenir la valeur du dictionnaire</strong> pour la clé <code>url</code> (du résultat de l’étape 7), puis <strong>Obtenir le contenu de l’URL</strong> : URL = <em>Valeur du dictionnaire</em>, méthode <em>PUT</em>, corps <em>Fichier</em> = <em>Élément répété</em>.</li>
     </ol>
@@ -2951,10 +3025,21 @@ function showIphoneHelp() {
     </ol>
     <p class="note">Le site reconnaît tout seul la vidéo (même nom, même heure) et affiche le bouton LIVE sur la photo. La photo reste l’original exact ; la vidéo est réencodée par l’iPhone, sans perte visible. Si ton iPhone n’a pas « Type de photo », choisis « Type de média ».</p>
     <p class="note">Le « Si » évite de renvoyer un fichier déjà sauvegardé : c’est ce qui permet la <strong>sauvegarde automatique quotidienne</strong> (menu ⋯).</p>
-    <p class="note">Ensuite : Photos → sélectionne des photos/vidéos → Partager → « Photo + ». Les aperçus sont préparés automatiquement à la prochaine ouverture du site. Garde ce raccourci pour toi : il contient ta clé.</p>
-    <div class="row"><button class="btn" value="copy">Copier l’en-tête</button><button class="btn primary" value="ok">OK</button></div>`, (v) => {
-    if (v === 'copy') navigator.clipboard?.writeText(`Bearer ${S.key}`).then(() => toast('En-tête copié'), () => {});
-  });
+    <p class="note">Ensuite : Photos → sélectionne des photos/vidéos → Partager → « Photo + ». Les aperçus sont préparés automatiquement à la prochaine ouverture du site. Le jeton est propre au Raccourci : il apparaît dans ⋯ → Connexion et appareils, où tu peux le révoquer à tout moment sans toucher à tes autres appareils. Garde ce raccourci pour toi.</p>
+    <div class="row"><button class="btn" type="button" id="scMake">Créer le jeton</button><button class="btn primary" value="ok">OK</button></div>`);
+  const mk = d.querySelector('#scMake');
+  mk.onclick = async () => {
+    mk.disabled = true;
+    try {
+      const r = await api('/api/auth', { method: 'POST', body: { action: 'token', name: 'Raccourci iPhone' } });
+      const h = `Bearer ${r.token}`;
+      d.querySelector('#scTok').textContent = h;
+      mk.textContent = 'Copier l’en-tête';
+      mk.disabled = false;
+      mk.onclick = () => navigator.clipboard?.writeText(h).then(() => toast('En-tête copié'), () => {});
+      navigator.clipboard?.writeText(h).then(() => toast('Jeton créé et copié'), () => toast('Jeton créé'));
+    } catch (e) { toast(e.message); mk.disabled = false; }
+  };
 }
 
 // ---------------------------------------------------------------------------------------

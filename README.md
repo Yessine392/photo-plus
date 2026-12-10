@@ -32,6 +32,7 @@ Favoris et albums sont dans `state/library.json`, les commentaires dans `state/c
 - Le décodeur HEIC (qui a besoin d'`eval`) tourne isolé dans `/heic.html`, avec sa propre CSP.
 - Liens de transfert : mot de passe haché (scrypt), blocage 15 min après 10 essais ratés. Clés d'accès invalides : réponse ralentie.
 - Abonnés : « Changer mon lien secret » invalide l'ancien partout.
+- **Connexion par passkey** (Face ID, Touch ID, empreinte), **sessions par appareil** révocables (⋯ → Connexion et appareils), **codes de secours**, lien secret désactivable, lien « connecter un autre appareil » à usage unique, jeton dédié au Raccourci iPhone, limitation de débit. Détails, audit des routes et évaluation du chiffrement de bout en bout : [docs/securite.md](docs/securite.md).
 
 ## Corbeille, doublons, verrou Face ID, album famille
 
@@ -121,8 +122,11 @@ Renvoyer deux fois le même fichier ne crée pas de doublon.
 | `R2_SECRET_ACCESS_KEY` | Clé secrète du jeton R2 |
 | `ADMIN_KEY` | Clé du lien secret principal (voir, ajouter, supprimer) |
 | `VIEW_KEY` | Facultatif : clé d'un 2ᵉ lien en lecture seule, à partager avec des proches |
+| `ACCOUNT_SECRET` | Recommandé : longue chaîne aléatoire, à ne jamais changer (clés des abonnés, défis des passkeys, adresses IP hachées). À défaut, `ADMIN_KEY` sert de secret |
+| `CRON_SECRET` | Recommandé : seul Vercel peut lancer la tâche quotidienne |
+| `LINK_LOGIN_FORCE` | Secours seulement : `1` réautorise ton lien secret si tu l'as désactivé et as perdu passkeys et codes |
 
-Le lien secret est `https://<ton-site>.vercel.app/#k=<ADMIN_KEY>`. La clé est après le `#` : elle n'est jamais envoyée dans les journaux du serveur. Une fois ouverte, elle est mémorisée sur l'appareil.
+Le lien secret est `https://<ton-site>.vercel.app/#k=<ADMIN_KEY>`. La clé est après le `#` : elle n'est jamais envoyée dans les journaux du serveur. Une fois ouverte, elle est échangée contre une session propre à l'appareil (la clé n'y est plus gardée). Ajoute ensuite une passkey dans ⋯ → Connexion et appareils.
 
 ## CORS du bucket R2 (obligatoire)
 
