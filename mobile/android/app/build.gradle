@@ -48,7 +48,7 @@ android {
         release {
             minifyEnabled false
             def ks = System.getenv('ANDROID_KEYSTORE_FILE')
-            signingConfig (ks && file(ks).exists()) ? signingConfigs.release : signingConfigs.test
+            signingConfig = (ks && file(ks).exists()) ? signingConfigs.release : signingConfigs.test
         }
     }
 }
