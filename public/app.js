@@ -3,6 +3,7 @@ import { createViewer } from './viewer.js';
 import * as lock from './lock.js';
 import { createAnalyzer, hamming } from './analyze.js';
 import { BIG, uploadResumable, pending as pendingUploads, forgetAll as forgetUploads } from './resumable.js';
+import { MD5 } from './md5.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -2198,6 +2199,15 @@ function backupHealth(r) {
   if (!r.ok) return { level: 'bad', text: `La dernière copie a échoué (${when(r.at)})${lastOk ? `. Dernière réussie : ${when(r.lastOk)}` : ''}` };
   return { level: 'bad', text: `Pas de copie réussie depuis ${lastOk ? when(r.lastOk) : 'le début'}` };
 }
+/** Test de restauration hebdomadaire (.github/workflows/restore-check.yml). */
+function restoreLine(t) {
+  if (!t || !t.at) return '<p class="muted">Test de restauration : pas encore fait (chaque dimanche, une fois la copie configurée).</p>';
+  const when = new Date(t.at).toLocaleDateString('fr-FR', { dateStyle: 'long' });
+  const link = t.run ? ` · <a href="${esc(t.run)}" target="_blank" rel="noopener">voir le détail</a>` : '';
+  return t.ok
+    ? `<p>✅ Test de restauration réussi le ${esc(when)} : ${(t.files || 0).toLocaleString('fr-FR')} fichiers vérifiés dans la copie, ${t.sample || 0} originaux restaurés et identiques octet pour octet${link}</p>`
+    : `<p>❌ Test de restauration échoué le ${esc(when)} : ${esc(t.error || '')}${link}</p>`;
+}
 async function showBackup() {
   let st;
   try { st = await api('/api/backup'); } catch (e) { toast(e.message); return; }
@@ -2210,6 +2220,7 @@ async function showBackup() {
     <div class="box bk-box"><p><b>${dot} ${esc(hl.text)}</b></p>
       ${r && r.at ? `<p class="muted">${r.files != null ? `${r.files.toLocaleString('fr-FR')} fichiers · ${fmtSize(r.bytes || 0)}` : ''}${r.seconds ? ` · ${Math.max(1, Math.round(r.seconds / 60))} min` : ''}${r.run ? ` · <a href="${esc(r.run)}" target="_blank" rel="noopener">voir le détail</a>` : ''}</p>
       <div class="bk-hist">${(r.history || []).slice(0, 14).reverse().map((x) => `<span class="${x.ok ? 'ok' : 'ko'}" title="${esc(new Date(x.at).toLocaleDateString('fr-FR'))}"></span>`).join('')}</div>` : ''}
+      ${restoreLine(r && r.restore)}
     </div>
     ${hl.level === 'none' ? `<p><b>Pour allumer ce voyant</b> (une seule fois) : dans GitHub → ton dépôt <code>photo-plus</code> → Settings → Secrets and variables → Actions → <b>New repository secret</b>, nom <code>BACKUP_REPORT_TOKEN</code>, valeur :</p>
       <div class="linkrow"><input readonly value="${esc(st.token)}"><button class="btn" type="button" id="bkCopy">Copier</button></div>
@@ -2310,6 +2321,7 @@ async function boot() {
   const k = readKeyFromUrl();
   if (lock.enabled() && !S.unlocked) return showFaceLock();
   S.key = k;
+  if (window.photoplusErrors) window.photoplusErrors.key = () => S.key; // suivi des erreurs (errors.js)
   if (!S.key) return showLock();
   try {
     await load({ fast: true });
@@ -2335,6 +2347,13 @@ async function boot() {
 /** Ouverture depuis une notification : /?photo=<base> ouvre la photo sur ses commentaires. */
 function openDeepLink() {
   const q = new URLSearchParams(location.search);
+  if (q.has('erreurs') || q.has('integrite')) {
+    const which = q.has('erreurs') ? showErrors : showIntegrity;
+    q.delete('erreurs'); q.delete('integrite');
+    history.replaceState(history.state, '', location.pathname + (q.toString() ? `?${q}` : '') + location.hash);
+    which();
+    return;
+  }
   if (q.has('souvenir') || q.has('sauvegarde')) {
     const souvenir = q.get('souvenir');
     const bk = q.has('sauvegarde');
@@ -2366,21 +2385,22 @@ async function reloadAll() {
 // ---------------------------------------------------------------------------------------
 // Envoi de fichiers
 // ---------------------------------------------------------------------------------------
-function put(url, blob, contentType, onProgress) {
+function put(url, blob, contentType, onProgress, headers = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', url);
     if (contentType) xhr.setRequestHeader('Content-Type', contentType);
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(e.loaded / e.total);
-    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Stockage : HTTP ${xhr.status}`)));
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(Object.assign(new Error(xhr.status === 400 && /BadDigest/.test(xhr.responseText) ? 'Fichier abîmé pendant l’envoi (refusé par le stockage)' : `Stockage : HTTP ${xhr.status}`), { status: xhr.status })));
     xhr.onerror = () => reject(new Error('Réseau interrompu'));
     xhr.send(blob);
   });
 }
 /** Envoi avec nouvelles tentatives (réseau mobile instable). */
-async function putRetry(url, blob, type, onProgress, tries = 3) {
+async function putRetry(url, blob, type, onProgress, tries = 3, headers) {
   for (let i = 1; ; i++) {
-    try { return await put(url, blob, type, onProgress); } catch (e) {
+    try { return await put(url, blob, type, onProgress, headers); } catch (e) {
       if (i >= tries) throw e;
       await new Promise((r) => setTimeout(r, 1500 * i));
     }
@@ -2394,6 +2414,20 @@ function mimeFor(name, blob) {
     '3gp': 'video/3gpp', webm: 'video/webm',
   })[ext(name)] || 'application/octet-stream';
 }
+
+/** Empreinte MD5 d'un fichier, lue par morceaux (le stockage la vérifie à la réception, voir routes/upload.js). */
+async function md5Of(blob) {
+  const h = new MD5();
+  const reader = blob.stream().getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    h.update(value);
+  }
+  return h.hex();
+}
+/** Déjà dans la photothèque, même sous un autre nom ou une autre date (copie WhatsApp, export Google…) ? */
+const sameContent = (md5, size) => S.items.find((it) => it.h && it.h === md5.slice(0, 16) && it.s === size);
 
 const queue = { jobs: [], running: 0, done: 0, failed: 0, skipped: 0, total: 0, bytes: 0, sent: 0 };
 export function enqueue(entries) {
@@ -2459,12 +2493,12 @@ async function uploadOne(job) {
     s.textContent = `${Math.round(p * 100)} %`;
     updateQueue();
   };
-  const skip = () => {
-    if (job.onDone) job.onDone(r && r.b);
+  const skip = (twin) => {
+    if (job.onDone) job.onDone(twin ? twin.b : r && r.b);
     queue.skipped++;
     queue.sent += blob.size;
     job.li.className = 'skip';
-    s.textContent = 'déjà présent';
+    s.textContent = twin ? `déjà présent (${twin.n})` : 'déjà présent';
   };
   let r;
   if (blob.size >= BIG) {
@@ -2475,13 +2509,20 @@ async function uploadOne(job) {
     });
     if (r.error) throw new Error(r.error);
     if (r.exists) return skip();
+    meta.size = blob.size;
     // liens des aperçus : redemandés (ceux du début ont pu expirer pendant un long envoi)
     if (r.resumed) r = { ...r, ...(await api('/api/upload', { method: 'POST', body: { items: [{ b: r.b, name, derivedOnly: true }] } })).items[0] };
   } else {
-    [r] = (await api('/api/upload', { method: 'POST', body: { items: [{ name, size: blob.size, date }] } })).items;
+    // empreinte : le stockage refuse un fichier abîmé en route, et un doublon exact n'est pas renvoyé
+    s.textContent = 'vérification…';
+    const md5 = await md5Of(blob).catch(() => null);
+    const twin = md5 && sameContent(md5, blob.size);
+    if (twin && !job.keepDuplicate) return skip(twin);
+    if (md5) { meta.md5 = md5; meta.size = blob.size; }
+    [r] = (await api('/api/upload', { method: 'POST', body: { items: [{ name, size: blob.size, date, md5 }] } })).items;
     if (r.error) throw new Error(r.error);
     if (r.exists) return skip();
-    await putRetry(r.o, blob, mimeFor(name, blob), progress);
+    await putRetry(r.o, blob, mimeFor(name, blob), progress, 3, r.md5 ? { 'Content-MD5': r.md5 } : {});
   }
   queue.sent += blob.size - last;
   s.textContent = 'aperçu…';
@@ -2699,6 +2740,12 @@ async function showCheck() {
     add(sc.length ? 'ok' : 'info', 'Raccourci iPhone', sc.length ? `${plural(sc.length, 'élément reçu')} par le Raccourci, dernier le ${new Date(last).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' })}.` : 'Rien reçu par le Raccourci pour l’instant.', { label: 'Voir le mode d’emploi', run: showIphoneHelp });
     const noThumb = S.items.filter((it) => !it.t).length;
     if (noThumb) add('warn', 'Aperçus', `${plural(noThumb, 'élément')} sans aperçu (format que ce navigateur ne sait pas lire, ou en cours de préparation).`);
+    // intégrité des fichiers : dernier contrôle (le serveur le refait chaque lundi pour le propriétaire)
+    try {
+      const { report: ir } = await api('/api/integrity?last=1');
+      if (!ir) add('info', 'Intégrité des fichiers', 'Jamais vérifiée.', { label: 'Vérifier mes fichiers', run: showIntegrity });
+      else add(ir.level === 'ok' ? 'ok' : ir.level, 'Intégrité des fichiers', integritySummary(ir), { label: ir.level === 'ok' ? 'Revérifier' : 'Voir et réparer', run: showIntegrity });
+    } catch { /* ancienne version du serveur */ }
   }
   if (srv.owner) {
     const e = c.env;
@@ -2709,12 +2756,74 @@ async function showCheck() {
     add(ran ? 'ok' : 'warn', 'Tâche du matin (Ce jour-là, alertes, fins d’abonnement)', ran ? `Dernier passage : ${ran}.` : 'Jamais passée : vérifie l’onglet Cron Jobs du projet sur Vercel.');
     const h = backupHealth(c.backup);
     add(h.level === 'ok' ? 'ok' : h.level === 'bad' ? 'bad' : 'warn', 'Copie de secours chiffrée', h.text, { label: 'Détails', run: showBackup });
+    try {
+      const { list } = await api('/api/errors');
+      const recent = list.filter((x) => Date.now() - Date.parse(x.last) < 7 * 86400e3);
+      add(recent.length ? 'warn' : 'ok', 'Erreurs (7 derniers jours)', recent.length ? `${plural(recent.length, 'sorte d’erreur', 'sortes d’erreurs')}, la dernière le ${new Date(recent[0].last).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' })}.` : 'Aucune erreur notée.', list.length ? { label: 'Voir', run: showErrors } : null);
+    } catch { /* ancienne version du serveur */ }
     add(e.stripe ? 'ok' : 'info', 'Paiements Stripe', e.stripe ? 'Branchés.' : 'Pas branchés (facultatif : seulement pour vendre des espaces de 100 Go).');
   } else if (c.account) {
     const a = c.account;
     if (!a.storage) add('warn', 'Stockage Backblaze', 'Pas encore branché : tu ne peux pas envoyer de photos.', { label: 'Brancher', run: showAccount });
     else if (a.b2used != null) add(a.b2used >= 10e9 ? 'bad' : a.b2used >= 8e9 ? 'warn' : 'ok', 'Place sur Backblaze', `${fmtGo(a.b2used)} sur 10 Go gratuits${a.capFree ? ' (limite activée)' : ' (dépassement autorisé, payant)'}.`, { label: 'Mon espace', run: showAccount });
   }
+}
+
+// Contrôle d'intégrité (routes/integrity.js) : chaque original a sa vignette, ses métadonnées, la taille et l'empreinte envoyées.
+const INTEGRITY_LABELS = {
+  empty: 'Original vide (0 octet)', size: 'Taille différente de celle envoyée', hash: 'Contenu différent de celui envoyé',
+  badMeta: 'Métadonnées illisibles', noMeta: 'Sans métadonnées', noThumb: 'Sans vignette',
+  orphans: 'Fichiers orphelins (sans original)', uploads: 'Envois en morceaux abandonnés',
+};
+function integritySummary(r) {
+  const probs = Object.entries(r.counts || {}).filter(([, n]) => n);
+  const when = new Date(r.at).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' });
+  if (!probs.length) return `${plural(r.originals, 'original', 'originaux')} vérifié${r.originals > 1 ? 's' : ''} le ${when} : tout est en ordre.`;
+  return `${probs.map(([k, n]) => `${INTEGRITY_LABELS[k]} : ${n}`).join(' · ')} (contrôle du ${when}).`;
+}
+async function showIntegrity() {
+  const d = dialog(`<h2>Intégrité des fichiers</h2><div id="igBody"><p class="muted">Vérification de chaque fichier…</p></div>
+    <div class="row"><button class="btn" type="button" id="igAgain">Revérifier</button><button class="btn primary" value="ok">OK</button></div>`);
+  const draw = (r) => {
+    if (!d.open) return;
+    const rows = Object.entries(r.counts).filter(([, n]) => n).map(([k, n]) => {
+      const items = (r.problems[k] && r.problems[k].items) || [];
+      const list = items.slice(0, 8).map((x) => `<li>${esc(x.n || x.key)}${x.expected && k === 'size' ? ` (${fmtSize(x.s)} au lieu de ${fmtSize(x.expected)})` : ''}</li>`).join('');
+      const fix = k === 'orphans' ? '<button class="btn small-txt" type="button" data-ig="orphans">Effacer les orphelins</button>'
+        : k === 'uploads' ? '<button class="btn small-txt" type="button" data-ig="uploads">Abandonner ces envois</button>'
+          : k === 'noThumb' || k === 'noMeta' ? '<button class="btn small-txt" type="button" data-ig="thumbs">Refaire les aperçus</button>'
+            : k === 'hash' || k === 'size' || k === 'empty' ? '<small class="muted">Garde l’original de ton téléphone : récupère-le dans la copie de secours, ou efface celui-ci définitivement (Supprimés récemment) puis renvoie-le.</small>' : '';
+      const lv = ['empty', 'size', 'hash'].includes(k) ? 'bad' : k === 'orphans' || k === 'uploads' ? 'info' : 'warn';
+      return `<div class="ck ck-${lv}"><span class="ck-i">${{ bad: '❌', warn: '⚠️', info: 'ℹ️' }[lv]}</span><div><b>${esc(INTEGRITY_LABELS[k])} : ${n}</b><ul class="muted">${list}${n > 8 ? `<li>… et ${n - 8} autre(s)</li>` : ''}</ul>${fix}</div></div>`;
+    }).join('');
+    d.querySelector('#igBody').innerHTML = `<p>${esc(integritySummary(r))}</p>${r.verified ? `<p class="muted">${plural(r.verified, 'original', 'originaux')} comparé${r.verified > 1 ? 's' : ''} octet pour octet à l’empreinte prise par le téléphone à l’envoi.</p>` : ''}${r.pending ? `<p class="muted">${r.pending} métadonnées pas encore relues : relance dans une minute.</p>` : ''}<div class="checks">${rows}</div>`;
+  };
+  const run = async (action) => {
+    d.querySelector('#igBody').innerHTML = '<p class="muted">Vérification de chaque fichier…</p>';
+    try {
+      const r = action ? await api('/api/integrity', { method: 'POST', body: { action } }) : await api('/api/integrity');
+      if (action) toast(`${r.done} réparé${r.done > 1 ? 's' : ''} ✓`);
+      draw(r.report);
+    } catch (e) { d.querySelector('#igBody').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  };
+  d.querySelector('#igBody').onclick = (e) => {
+    const b = e.target.closest('[data-ig]');
+    if (!b) return;
+    if (b.dataset.ig === 'thumbs') { store.del(FAILED_STORE); d.close(); fixMissing().catch((er) => toast(er.message)); return; }
+    run(b.dataset.ig);
+  };
+  d.querySelector('#igAgain').onclick = () => run();
+  run();
+}
+// Erreurs notées par le serveur et les navigateurs (lib/monitor.js) : le propriétaire est prévenu par notification.
+async function showErrors() {
+  const d = dialog(`<h2>Erreurs récentes</h2><div id="erBody"><p class="muted">Chargement…</p></div>
+    <div class="row"><button class="btn" type="button" id="erClear">C’est réglé, vider la liste</button><button class="btn primary" value="ok">OK</button></div>`);
+  try {
+    const { list } = await api('/api/errors');
+    d.querySelector('#erBody').innerHTML = list.length ? `<p class="muted">Copie ces lignes à la personne qui t’aide à corriger le site.</p><div class="checks">${list.map((x) => `<div class="ck ck-warn"><span class="ck-i">⚠️</span><div><b>${esc(x.message)}</b><br><small class="muted">${esc(x.side)} · ${esc(x.where || '')} · ${x.count}× · dernière fois le ${new Date(x.last).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</small></div></div>`).join('')}</div>` : '<p>Aucune erreur notée ✓</p>';
+  } catch (e) { d.querySelector('#erBody').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  d.querySelector('#erClear').onclick = async () => { await api('/api/errors', { method: 'DELETE' }).catch(() => {}); d.close(); toast('Liste vidée ✓'); };
 }
 
 /** Import Google Photos : albums et favoris Google recréés une fois les fichiers envoyés. */

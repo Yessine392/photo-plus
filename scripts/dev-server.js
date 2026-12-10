@@ -39,6 +39,9 @@ http.createServer(async (req, res) => {
       const headers = { ...req.headers };
       for (const h of ['host', 'expect', 'connection', 'content-length', 'transfer-encoding']) delete headers[h];
       if (/form-urlencoded/.test(headers['content-type'] || '')) headers['content-type'] = 'application/octet-stream'; // le faux S3 bloque sinon
+      // adresse d'origine du lien signé (le faux S3 des tests vérifie la signature)
+      headers['x-forwarded-host'] = req.headers.host;
+      headers['x-forwarded-prefix'] = '/s3';
       const r = await fetch(proxy + url.pathname.slice(3) + url.search, {
         method: req.method, headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks),
       });

@@ -1,0 +1,94 @@
+# Restauration complète depuis la copie de secours chiffrée (Backblaze → Cloudflare R2), à lancer à la main
+# en cas de catastrophe : GitHub → Actions → « Restaurer la copie de secours » → Run workflow.
+# Mode d'emploi complet : docs/RESTAURATION.md
+#
+#  - Ne fait que COPIER : rien n'est jamais effacé dans le bucket cible.
+#  - « date » permet de restaurer la photothèque telle qu'elle était ce jour-là (Backblaze garde les versions
+#    effacées ou remplacées 30 jours) : utile après une suppression par erreur.
+#  - Chaque fichier restauré est ensuite comparé à la copie (empreintes), puis un compte rendu est affiché.
+#
+# Secrets en plus de ceux de la copie : RESTORE_R2_ACCESS_KEY_ID, RESTORE_R2_SECRET_ACCESS_KEY
+# (jeton R2 en écriture sur le bucket cible, à créer seulement le jour où on en a besoin, puis à supprimer).
+name: Restaurer la copie de secours
+
+on:
+  workflow_dispatch:
+    inputs:
+      cible:
+        description: Bucket R2 où restaurer (de préférence un NOUVEAU bucket vide, ex. photos-restaure)
+        required: true
+      dossier:
+        description: Partie à restaurer (vide = tout ; o/ = seulement les originaux ; o/20240716-… = un seul élément)
+        default: ''
+      date:
+        description: Restaurer l'état de ce jour-là (AAAA-MM-JJ, 30 derniers jours) ; vide = la dernière copie
+        default: ''
+      confirmation:
+        description: Écris RESTAURER pour confirmer
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  restore:
+    if: inputs.confirmation == 'RESTAURER'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      RESTORE_R2_ACCESS_KEY_ID: ${{ secrets.RESTORE_R2_ACCESS_KEY_ID }}
+      RESTORE_R2_SECRET_ACCESS_KEY: ${{ secrets.RESTORE_R2_SECRET_ACCESS_KEY }}
+      B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+      B2_APP_KEY: ${{ secrets.B2_APP_KEY }}
+      B2_BUCKET: ${{ secrets.B2_BUCKET }}
+      BACKUP_PASSWORD: ${{ secrets.BACKUP_PASSWORD }}
+      BACKUP_SALT: ${{ secrets.BACKUP_SALT }}
+      CIBLE: ${{ inputs.cible }}
+      DOSSIER: ${{ inputs.dossier }}
+      DATE: ${{ inputs.date }}
+    steps:
+      - name: Vérifier la demande
+        run: |
+          missing=""
+          for v in R2_ACCOUNT_ID RESTORE_R2_ACCESS_KEY_ID RESTORE_R2_SECRET_ACCESS_KEY B2_KEY_ID B2_APP_KEY B2_BUCKET BACKUP_PASSWORD BACKUP_SALT; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          [ -z "$missing" ] || { echo "::error::Secrets manquants :$missing (voir docs/RESTAURATION.md)"; exit 1; }
+          [[ "$CIBLE" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || { echo "::error::Nom de bucket invalide"; exit 1; }
+          [[ -z "$DOSSIER" || "$DOSSIER" =~ ^[A-Za-z0-9_./-]+$ ]] && [[ "$DOSSIER" != *..* ]] || { echo "::error::Dossier invalide"; exit 1; }
+          [[ -z "$DATE" || "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error::Date invalide (AAAA-MM-JJ)"; exit 1; }
+
+      - name: Installer rclone (version récente, pour la restauration à une date)
+        run: curl -fsSL https://rclone.org/install.sh | sudo bash && rclone version
+
+      - name: Restaurer
+        run: |
+          export RCLONE_CONFIG_R2W_TYPE=s3
+          export RCLONE_CONFIG_R2W_PROVIDER=Cloudflare
+          export RCLONE_CONFIG_R2W_ENDPOINT="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+          export RCLONE_CONFIG_R2W_ACCESS_KEY_ID="$RESTORE_R2_ACCESS_KEY_ID"
+          export RCLONE_CONFIG_R2W_SECRET_ACCESS_KEY="$RESTORE_R2_SECRET_ACCESS_KEY"
+          export RCLONE_CONFIG_R2W_NO_CHECK_BUCKET=true
+          export RCLONE_CONFIG_B2_TYPE=b2
+          export RCLONE_CONFIG_B2_ACCOUNT="$B2_KEY_ID"
+          export RCLONE_CONFIG_B2_KEY="$B2_APP_KEY"
+          [ -n "$DATE" ] && export RCLONE_CONFIG_B2_VERSION_AT="${DATE}T23:59:59Z"
+          export RCLONE_CONFIG_SAFE_TYPE=crypt
+          export RCLONE_CONFIG_SAFE_REMOTE="b2:$B2_BUCKET/photo-plus"
+          export RCLONE_CONFIG_SAFE_PASSWORD="$(rclone obscure "$BACKUP_PASSWORD")"
+          export RCLONE_CONFIG_SAFE_PASSWORD2="$(rclone obscure "$BACKUP_SALT")"
+          src="safe:${DOSSIER%/}"; dst="r2w:$CIBLE/${DOSSIER%/}"
+          # copy (jamais sync) : rien n'est effacé dans la cible
+          rclone copy "$src" "$dst" --transfers 8 --checkers 16 --stats 2m --stats-one-line -v
+          echo "--- vérification : chaque fichier restauré est identique à la copie"
+          rclone check "$src" "$dst" --one-way --download --checkers 16
+          {
+            echo "### Restauration terminée et vérifiée"
+            echo "Bucket : \`$CIBLE\` · partie : \`${DOSSIER:-tout}\` · état du : ${DATE:-dernière copie}"
+            rclone size "$dst"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,93 @@
+# Test de restauration de la copie de secours (chaque dimanche, et à la demande).
+# Une sauvegarde qu'on n'a jamais essayé de restaurer n'est pas une sauvegarde : ce test
+#  1. vérifie que CHAQUE fichier du stockage R2 est dans la copie chiffrée Backblaze, avec la même empreinte ;
+#  2. restaure pour de vrai des originaux tirés au hasard (déchiffrés) et les compare octet pour octet à R2 ;
+#  3. rend compte au site (voyant « Copie de secours » et notification en cas d'échec).
+# Mêmes secrets que « Copie de secours » (backup.yml) ; rien n'est écrit nulle part, ni chez R2 ni chez Backblaze.
+name: Test de restauration
+
+on:
+  schedule:
+    - cron: '47 4 * * 0' # dimanche, 5 h 47 (heure de Paris en hiver), après la copie de la nuit
+  workflow_dispatch:
+    inputs:
+      sample:
+        description: Nombre d'originaux à restaurer pour de vrai
+        default: '25'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  restore-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+      B2_APP_KEY: ${{ secrets.B2_APP_KEY }}
+      B2_BUCKET: ${{ secrets.B2_BUCKET }}
+      BACKUP_PASSWORD: ${{ secrets.BACKUP_PASSWORD }}
+      BACKUP_SALT: ${{ secrets.BACKUP_SALT }}
+      BACKUP_REPORT_TOKEN: ${{ secrets.BACKUP_REPORT_TOKEN }}
+      SITE_URL: ${{ vars.SITE_URL || 'https://photo-plus-livid.vercel.app' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Vérifier la configuration
+        id: cfg
+        run: |
+          missing=""
+          for v in R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET B2_KEY_ID B2_APP_KEY B2_BUCKET BACKUP_PASSWORD BACKUP_SALT; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice::Copie de secours non configurée (secrets manquants :$missing) : rien à tester."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Installer rclone
+        if: steps.cfg.outputs.ready == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone jq && rclone version
+
+      - name: Tester la restauration
+        id: test
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          SAMPLE: ${{ inputs.sample || '25' }}
+        run: |
+          export RCLONE_CONFIG_R2_TYPE=s3
+          export RCLONE_CONFIG_R2_PROVIDER=Cloudflare
+          export RCLONE_CONFIG_R2_ENDPOINT="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+          export RCLONE_CONFIG_R2_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
+          export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+          export RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true
+          export RCLONE_CONFIG_B2_TYPE=b2
+          export RCLONE_CONFIG_B2_ACCOUNT="$B2_KEY_ID"
+          export RCLONE_CONFIG_B2_KEY="$B2_APP_KEY"
+          export RCLONE_CONFIG_SAFE_TYPE=crypt
+          export RCLONE_CONFIG_SAFE_REMOTE="b2:$B2_BUCKET/photo-plus"
+          export RCLONE_CONFIG_SAFE_PASSWORD="$(rclone obscure "$BACKUP_PASSWORD")"
+          export RCLONE_CONFIG_SAFE_PASSWORD2="$(rclone obscure "$BACKUP_SALT")"
+          SRC="r2:$R2_BUCKET" SAFE="safe:" OUT=/tmp/restore.json scripts/backup/verify-restore.sh
+          echo "### Test de restauration réussi" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '"\(.files) fichiers vérifiés dans la copie, \(.sample) originaux restaurés et identiques"' /tmp/restore.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Rendre compte au site
+        if: always() && steps.cfg.outputs.ready == 'true' && env.BACKUP_REPORT_TOKEN != ''
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -s /tmp/restore.json ] || echo '{"ok":false,"error":"le test n’a pas pu démarrer"}' > /tmp/restore.json
+          body=$(jq --arg run "$RUN_URL" '. + {kind:"restore", run:$run}' /tmp/restore.json)
+          curl -fsS -X POST "$SITE_URL/api/backup" -H "Authorization: Bearer $BACKUP_REPORT_TOKEN" -H 'Content-Type: application/json' --data "$body" \
+            || echo "::warning::Le site n'a pas reçu le compte rendu."

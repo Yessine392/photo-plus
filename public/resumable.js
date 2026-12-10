@@ -121,7 +121,12 @@ export async function uploadResumable({ api, blob, name, start, onProgress, onSt
   };
   await Promise.all(Array.from({ length: Math.min(PARALLEL, todo.length) }, worker));
   onStatus && onStatus('assemblage…');
-  await api('/api/multipart', { method: 'POST', body: { action: 'complete', b: st.r.b, name, uploadId: st.r.uploadId, parts: Object.entries(done).map(([n, etag]) => ({ n: +n, etag })) } });
+  try {
+    await api('/api/multipart', { method: 'POST', body: { action: 'complete', b: st.r.b, name, uploadId: st.r.uploadId, size: blob.size, parts: Object.entries(done).map(([n, etag]) => ({ n: +n, etag })) } });
+  } catch (e) {
+    if (e.status === 409 || e.status === 410) await del(k); // fichier incomplet ou envoi expiré : le prochain essai repart de zéro
+    throw e;
+  }
   await del(k);
   return { ...st.r, resumed: true };
 }

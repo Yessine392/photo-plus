@@ -5,6 +5,8 @@ import { notifyOwner } from '../lib/push.js';
 import { siteUrl } from '../lib/site.js';
 import { BASE_RE } from '../lib/http.js';
 import { runRetention } from '../lib/retention.js';
+import { recordError } from '../lib/monitor.js';
+import { checkIntegrity, saveReport, lastReport, KINDS } from '../lib/integrity.js';
 
 /**
  * Tâche quotidienne (Vercel Cron, chaque matin, voir vercel.json) pour l'espace du propriétaire :
@@ -85,11 +87,25 @@ export default async function daily(req, res) {
     try {
       out.retention = await runRetention(site);
     } catch (e) { console.error('retention', e); out.retention = { error: e.message }; }
-    st.ran = { at: new Date().toISOString(), retention: out.retention };
+    // contrôle d'intégrité de l'espace du propriétaire, une fois par semaine (lundi) : alerte si un original est en danger
+    if (new Date(`${today}T12:00:00Z`).getUTCDay() === 1 || process.env.INTEGRITY_DAILY === '1') {
+      try {
+        const prev = await lastReport('');
+        const r = await checkIntegrity('', { budget: 20000 });
+        await saveReport('', r);
+        const bad = (x) => Object.entries((x && x.counts) || {}).reduce((n, [k, v]) => n + (KINDS[k] && KINDS[k].level === 'bad' ? v : 0), 0);
+        out.integrity = { level: r.level, originals: r.originals, bad: bad(r) };
+        if (bad(r) > bad(prev)) {
+          out.integrityAlert = await notifyOwner('', { title: 'Photo + : fichier en danger ⚠️', body: `${bad(r)} original(aux) ne correspondent plus à ce qui a été envoyé. Touche pour voir.`, url: `${site}/?integrite=1` }, site);
+        }
+      } catch (e) { console.error('intégrité', e); out.integrity = { error: e.message }; }
+    }
+    st.ran = { at: new Date().toISOString(), retention: out.retention, integrity: out.integrity };
     await main.putText(FILE, JSON.stringify(st)).catch(() => {});
     send(res, 200, out);
   } catch (e) {
     console.error(e);
+    await recordError({ side: 'serveur', message: e.message || String(e), stack: e.stack, where: 'tâche du matin (/api/daily)' }, { site: siteUrl(req) });
     send(res, 500, { error: String(e.message || e) });
   }
 }
