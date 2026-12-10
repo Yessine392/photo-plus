@@ -9,8 +9,11 @@ import { checkRoom } from '../lib/accounts.js';
  */
 export default handler(async (req, res, role, { px, acct }) => {
   const body = await readJson(req);
+  // Ami ou abonné : la taille est obligatoire et imposée dans l'URL signée (sinon le quota pourrait être contourné).
+  const size = Number(body.size);
   if (acct) {
-    const full = await checkRoom(acct, px, Number(body.size) || 0);
+    if (!acct.storage && !(size > 0)) return send(res, 400, { error: 'Ajoute le champ « size » (Taille du fichier) dans le Raccourci.' });
+    const full = await checkRoom(acct, px, size);
     if (full) return send(res, 413, full);
   }
   const name = safeName(body.name);
@@ -19,5 +22,5 @@ export default handler(async (req, res, role, { px, acct }) => {
   if (!BASE_RE.test(b)) return send(res, 400, { error: 'Date invalide' });
   const key = `${px}o/${b}/${name}`;
   const exists = !!(await head(key));
-  send(res, 200, { exists, url: makeSigner({ expires: 12 * 3600 }).presign('PUT', key), b });
+  send(res, 200, { exists, url: makeSigner({ expires: 12 * 3600 }).presign('PUT', key, acct && size > 0 ? { headers: { 'content-length': size } } : {}), b });
 }, { need: 'admin', methods: ['POST'] });

@@ -1,10 +1,14 @@
 import { handler, send, BASE_RE } from '../lib/http.js';
 import { listAll, makeSigner, getText, rfc3986 } from '../lib/r2.js';
+import { forbiddenFor } from '../lib/trash.js';
 
 // Donne les liens (valables 1 h) vers l'original, son téléchargement, l'aperçu et les métadonnées.
 export default handler(async (req, res, role, { px }) => {
   const b = new URL(req.url, 'http://x').searchParams.get('b') || '';
   if (!BASE_RE.test(b)) return send(res, 400, { error: 'Identifiant invalide' });
+  // lien consultation : ni les éléments masqués, ni la corbeille
+  const no = await forbiddenFor(role, px, { withTrash: true });
+  if (no && no.has(b)) return send(res, 404, { error: 'Introuvable' });
   const [objs, metaTxt] = await Promise.all([listAll(`${px}o/${b}/`), getText(`${px}m/${b}.json`)]);
   if (!objs.length) return send(res, 404, { error: 'Introuvable' });
   const key = objs[0].key;

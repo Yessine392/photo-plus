@@ -3,6 +3,7 @@ import { listAll } from '../lib/r2.js';
 import { FREE_QUOTA, FREE_POOL, QUOTA, createFriend, listAccounts, accountForUid, updateAccount, rotateKey, totalBytes, isFree, publicAccount } from '../lib/accounts.js';
 import { stripeReady } from '../lib/stripe.js';
 import { siteUrl } from '../lib/site.js';
+import { resetSubject } from '../lib/auth.js';
 
 // Espaces gratuits pour les amis (propriétaire du site uniquement).
 //  GET                                → réserve gratuite (10 Go) + liste des amis et abonnés avec leur espace utilisé
@@ -50,6 +51,7 @@ export default handler(async (req, res, role, ctx) => {
   const a = r.a;
   if (body.action === 'link') {
     const key = await rotateKey(a);
+    await resetSubject(a.uid); // nouveau lien : l'ami est déconnecté partout, ses passkeys et codes de secours sont annulés
     return send(res, 200, { link: `${siteUrl(req)}/#k=${key}` });
   }
   if (!isFree(a)) return send(res, 400, { error: 'Ce compte a un abonnement payant : il se gère dans Stripe.' });
