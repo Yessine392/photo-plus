@@ -56,8 +56,8 @@ textarea { resize: none; font-size: 14px; word-break: break-all; }
 .bar { height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; }
 .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 .list { padding: 4px 16px; }
-.sw, .sel { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; margin: 0; font-weight: 400; border-bottom: 1px solid var(--line); }
-.list > :last-child { border-bottom: 0; }
+.sw, .sel { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; margin: 0; font-weight: 400; border-top: 1px solid var(--line); }
+.list > :first-child { border-top: 0; }
 .sw span, .sel span { flex: 1; }
 .sw small { display: block; font-size: 13px; }
 .sel select, .sel input { width: auto; max-width: 60%; }
