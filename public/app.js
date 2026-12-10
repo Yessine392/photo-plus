@@ -3,6 +3,7 @@ import { createViewer } from './viewer.js';
 import * as lock from './lock.js';
 import { createAnalyzer, hamming } from './analyze.js';
 import { BIG, uploadResumable, pending as pendingUploads, forgetAll as forgetUploads } from './resumable.js';
+import { createVideo, createPlayerUi, gridHover } from './video.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -492,7 +493,12 @@ const BUBBLE = '<svg class="cm" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2
 function tileHtml(it) {
   const url = thumbUrl(it);
   let extra = '';
-  if (it.video) extra += `<span class="dur">${it.m && it.m.dur ? fmtDur(it.m.dur) : '▶'}</span>`;
+  if (it.video) {
+    // durée : métadonnées de l'envoi, sinon celle mesurée en préparant la vidéo (public/video.js) ; ✂︎ si elle est découpée
+    const vi = vids.store.info(it.b);
+    const dur = (vi && vi.tr ? vi.tr[1] - vi.tr[0] : 0) || (it.m && it.m.dur) || (vi && vi.d);
+    extra += `<span class="dur">${vi && vi.tr ? '✂︎ ' : ''}${dur ? fmtDur(Math.round(dur)) : '▶'}</span>`;
+  }
   if (it.raw) extra += '<span class="tag">RAW</span>';
   if (S.favs.has(it.b)) extra += HEART;
   if (!it.x && hasComments(it.b)) extra += BUBBLE;
@@ -1736,8 +1742,16 @@ async function shareAlbumFamily(album) {
 // ---------------------------------------------------------------------------------------
 // Visionneuse
 // ---------------------------------------------------------------------------------------
+// Vidéos : version de lecture légère, planche d'images, découpe (public/video.js). Les originaux ne changent jamais.
+const vids = createVideo({
+  api, toast, fileInfo, putRetry: (...a) => putRetry(...a),
+  onPoster: () => { clearTimeout(vids.posterTimer); vids.posterTimer = setTimeout(() => reloadAll().catch(() => {}), 2500); },
+});
+let player = null;
 const viewer = createViewer({
   el: $('#viewer'),
+  get player() { return player; },
+  onTrim: (it, tr) => vids.store.setTrim(it.b, tr),
   fileInfo, thumbUrl, isFav, isAdmin, placeOf, fmtSize, baseDate, F, esc, cap, toast,
   onFav: async (it, on) => setFav([it.b], on),
   onAlbum: (it) => addToAlbum([it.b]),
@@ -1769,6 +1783,15 @@ const viewer = createViewer({
     },
   })),
 });
+player = createPlayerUi({
+  el: $('#viewer'), toast, fileInfo, isAdmin,
+  videoInfo: (b) => vids.store.info(b),
+  onTrim: async (it, tr) => { await vids.store.setTrim(it.b, tr); refreshAll(); },
+  onPrepare: (it) => vids.add([{ b: it.b, size: it.s, poster: !it.t }]),
+  // extrait copié sans réencodage, ajouté comme nouvelle vidéo à la même date que l'originale
+  onAddClip: async (it, file) => enqueue([{ blob: file, name: file.name, preset: it.d ? { date: localIso(it.d), dateSource: 'extrait' } : null }]),
+});
+gridHover(document.body, { itemOf: (b) => S.byB.get(b), videoInfo: (b) => vids.store.info(b), fileInfo });
 export function openViewer(list, i, opts = {}) {
   history.pushState({ viewer: true }, '');
   viewer.open(list, i, opts);
@@ -2315,7 +2338,7 @@ async function boot() {
     await load({ fast: true });
     $('#lock').hidden = true;
     renderTab();
-    await Promise.all([loadLib().catch(() => {}), loadPlaces().catch(() => {}), loadComments().catch(() => {}), loadMeta()]);
+    await Promise.all([loadLib().catch(() => {}), loadPlaces().catch(() => {}), loadComments().catch(() => {}), loadMeta(), vids.store.ensure()]);
     refreshAll();
     updateActivityDot();
     openDeepLink();
@@ -2497,6 +2520,8 @@ async function uploadOne(job) {
     if (mv) { await putRetry(r.v, mv, 'video/mp4'); meta.motion = mv.size; }
   }
   await putRetry(r.m, new Blob([JSON.stringify(meta)], { type: 'application/json' }), 'application/json');
+  // vidéo : version de lecture légère fabriquée ensuite par cet appareil, depuis le fichier local (public/video.js)
+  if (info.kind === 'video') vids.afterUpload({ b: r.b, blob, poster: !der }).catch(() => {});
   queue.done++;
   job.li.className = 'done';
   s.textContent = 'ajouté ✓';
@@ -2833,6 +2858,7 @@ $('#menuBtn').onclick = (e) => {
     isAdmin() && !S.account && ['backup', 'Copie de secours', S.backupBadge || ''],
     isAdmin() && ['trash', 'Supprimés récemment', S.trash.length ? String(S.trash.length) : ''],
     isAdmin() && ['dups', 'Doublons', ''],
+    isAdmin() && S.items.some((it) => it.video) && ['videos', 'Vidéos fluides partout', vids.running() ? '…' : ''],
     isAdmin() && motionCandidates().length && ['motion', 'Récupérer les photos animées Android', String(motionCandidates().length)],
     isAdmin() && !isIOS && ['folder', 'Envoyer un dossier entier', ''],
     isAdmin() && ['google', 'Importer depuis Google Photos', ''],
@@ -2862,6 +2888,7 @@ $('#menu').addEventListener('click', async (e) => {
   }
   if (act === 'snap') { const { openSnapImport } = await import('./snap.js'); openSnapImport({ dialog, enqueue, toast }); }
   if (act === 'iphone') showIphoneHelp();
+  if (act === 'videos') vids.backfill([...S.items, ...S.hiddenItems], { dialog, fmtSize });
   if (act === 'google') openTakeout();
   if (act === 'folder') $('#folderInput').click();
   if (act === 'account') showAccount();

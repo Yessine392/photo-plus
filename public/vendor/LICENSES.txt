@@ -10,3 +10,7 @@ clip-worker.js : construit avec @huggingface/transformers 4.3.2 (Apache-2.0, htt
 ort-wasm-simd-threaded.* : onnxruntime-web (MIT, Microsoft).
 face-api.esm.js et face-model/ : @vladmandic/face-api 1.7.15 (MIT, https://github.com/vladmandic/face-api), inclut TensorFlow.js (Apache-2.0).
 Modèle CLIP (téléchargé par le navigateur, non inclus) : Xenova/clip-vit-base-patch32 (MIT, OpenAI CLIP).
+
+--- public/vendor/video/ ---
+mediabunny.js et chunk-*.js : construits par scripts/build-video.mjs avec Mediabunny 1.66.6 et @mediabunny/aac-encoder 1.66.6
+(MPL-2.0, https://github.com/Vanilagy/mediabunny ; code source non modifié, disponible à cette adresse). L'encodeur AAC inclut l'encodeur AAC de FFmpeg compilé en WebAssembly (LGPL-2.1, https://ffmpeg.org), chargé seulement sur les navigateurs sans encodeur AAC.

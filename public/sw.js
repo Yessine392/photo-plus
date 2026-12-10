@@ -5,7 +5,7 @@
 const SHELL = 'photoplus-shell-v2';
 const DATA = 'photoplus-data-v1';
 const OFFLINE = 'photoplus-offline-v1';
-const CORE = ['/', '/style.css', '/i18n.js', '/app.js', '/viewer.js', '/media.js', '/lock.js', '/analyze.js', '/labels.js', '/resumable.js', '/vendor/exifr.js', '/icon.svg', '/icon-192.png', '/manifest.webmanifest'];
+const CORE = ['/', '/style.css', '/i18n.js', '/app.js', '/viewer.js', '/media.js', '/lock.js', '/analyze.js', '/labels.js', '/resumable.js', '/video.js', '/vendor/exifr.js', '/icon.svg', '/icon-192.png', '/manifest.webmanifest'];
 self.addEventListener('install', (e) => {
   self.skipWaiting();
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(CORE)).catch(() => {}));

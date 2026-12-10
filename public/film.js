@@ -1,6 +1,8 @@
 // Film souvenir : les photos défilent avec un léger zoom (effet « Ken Burns »), des fondus et une musique
 // composée en direct par le navigateur (aucun fichier audio, aucun droit d'auteur), ou ta propre musique.
-// « Enregistrer la vidéo » produit un fichier MP4/WebM à garder ou partager (WhatsApp, etc.).
+// « Enregistrer la vidéo » produit un fichier MP4 à garder ou partager (WhatsApp, etc.) : calculé image par image par
+// l'encodeur H.264 du navigateur (WebCodecs, public/video.js), en 1080p et bien plus vite que la lecture ; repli sur
+// l'enregistrement en direct (MediaRecorder) sur les navigateurs qui n'ont pas WebCodecs.
 const SLIDE = 3.6;  // secondes par photo
 const FADE = 1.0;   // fondu enchaîné
 const TITLE = 3.2;  // carton de titre
@@ -42,8 +44,8 @@ function makeMusic(ac, out, mood) {
     g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
     o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.3);
   };
-  const schedule = () => {
-    while (next < ac.currentTime + 1.5) {
+  const schedule = (until = ac.currentTime + 1.5) => {
+    while (next < until) {
       const chord = M.prog[barN % M.prog.length];
       for (const iv of chord) note(hz(M.root + iv - 12), next, bar * 1.05, 0.05);   // nappe
       note(hz(M.root + chord[0] - 24), next, bar, 0.09, 'sine');                   // basse
@@ -61,7 +63,15 @@ function makeMusic(ac, out, mood) {
     start() {
       master.gain.setValueAtTime(0.0001, ac.currentTime);
       master.gain.exponentialRampToValueAtTime(0.9, ac.currentTime + 2);
-      schedule(); timer = setInterval(schedule, 400);
+      schedule(); timer = setInterval(() => schedule(), 400);
+    },
+    /** Rendu hors ligne (export) : toute la musique d'un coup, avec fondus d'entrée et de sortie. */
+    offline(total) {
+      master.gain.setValueAtTime(0.0001, 0);
+      master.gain.exponentialRampToValueAtTime(0.9, 2);
+      schedule(total);
+      master.gain.setValueAtTime(0.9, Math.max(2.1, total - 1.6));
+      master.gain.exponentialRampToValueAtTime(0.0001, total);
     },
     stop(fade = 1.5) {
       clearInterval(timer);
@@ -149,6 +159,19 @@ export function openFilm({ items, title, sub, preview, toast, esc }) {
   function frame() {
     if (closed) return;
     const t = now();
+    const tt = t - TITLE + FADE;
+    const i = Math.max(0, Math.floor(tt / (SLIDE - FADE)));
+    if (i < list.length) {
+      if (imgs[i] === null && !paused) { // pas encore chargée : on attend
+        t0 += 16; msg.hidden = false; msg.dataset.loading = '1'; msg.textContent = `Chargement des photos… ${loadedN}/${list.length}`;
+      } else if (msg.dataset.loading) { msg.hidden = true; delete msg.dataset.loading; }
+    }
+    drawAt(t);
+    if (t >= total) return finish();
+    raf = requestAnimationFrame(frame);
+  }
+  /** Dessine l'image du film à l'instant t (secondes) : sert à la lecture et à l'export image par image. */
+  function drawAt(t) {
     g.fillStyle = '#000';
     g.fillRect(0, 0, W, H);
     const step = SLIDE - FADE;
@@ -156,9 +179,6 @@ export function openFilm({ items, title, sub, preview, toast, esc }) {
     const i = Math.max(0, Math.floor(tt / step));
     if (i < list.length) {
       const local = tt - i * step;
-      if (imgs[i] === null && !paused) { // pas encore chargée : on attend
-        t0 += 16; msg.hidden = false; msg.dataset.loading = '1'; msg.textContent = `Chargement des photos… ${loadedN}/${list.length}`;
-      } else if (msg.dataset.loading) { msg.hidden = true; delete msg.dataset.loading; }
       drawImg(imgs[i], local, i, i === 0 ? Math.min(1, Math.max(0, t / 0.8)) : 1);
       if (local > step && imgs[i + 1]) drawImg(imgs[i + 1], local - step, i + 1, Math.min(1, (local - step) / FADE));
     }
@@ -178,8 +198,6 @@ export function openFilm({ items, title, sub, preview, toast, esc }) {
     }
     const end = Math.max(0, Math.min(1, (t - (total - 1.2)) / 1.2));
     if (end > 0) { g.fillStyle = `rgba(0,0,0,${end})`; g.fillRect(0, 0, W, H); }
-    if (t >= total) return finish();
-    raf = requestAnimationFrame(frame);
   }
 
   // son
@@ -247,7 +265,86 @@ export function openFilm({ items, title, sub, preview, toast, esc }) {
   const onKey = (e) => { if (e.key === 'Escape') close(); if (e.key === ' ') { e.preventDefault(); paused ? play() : pause(); } };
   document.addEventListener('keydown', onKey);
 
+  /** Musique du film calculée d'un coup (pour l'export), ou null sans musique. */
+  async function renderMusic() {
+    const mood = $('[data-f="mood"]').value;
+    if (mood === 'none' || (mood === 'mine' && !wrap._buf)) return null;
+    const rate = 48000;
+    const oac = new OfflineAudioContext(2, Math.ceil(total * rate), rate);
+    if (mood === 'mine') {
+      const src = oac.createBufferSource();
+      src.buffer = wrap._buf;
+      const gg = oac.createGain();
+      gg.gain.setValueAtTime(0.0001, 0);
+      gg.gain.exponentialRampToValueAtTime(1, 1.5);
+      gg.gain.setValueAtTime(1, Math.max(2, total - 2));
+      gg.gain.exponentialRampToValueAtTime(0.0001, total);
+      src.connect(gg); gg.connect(oac.destination);
+      src.start(0);
+    } else makeMusic(oac, oac.destination, mood).offline(total);
+    return oac.startRendering();
+  }
+
+  /** Export rapide image par image (WebCodecs) : MP4 H.264 + AAC 1080p, lisible partout (iPhone, WhatsApp…). */
+  async function exportMp4() {
+    const { lib } = await import('./video.js');
+    const M = await lib();
+    const portrait = innerHeight > innerWidth;
+    const [EW, EH] = portrait ? [1080, 1920] : [1920, 1080];
+    if (!(await M.canEncodeVideo('avc', { width: EW, height: EH, bitrate: 8e6 }))) return false;
+    const btn = $('[data-f="rec"]');
+    pause();
+    cancelAnimationFrame(raf);
+    recording = { cancel: false, stop() {} };
+    btn.disabled = true;
+    msg.hidden = false;
+    try {
+      while (loadedN < list.length) {
+        if (closed || recording.cancel) return true;
+        msg.textContent = `Chargement des photos… ${loadedN}/${list.length}`;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      msg.textContent = 'Préparation de la musique…';
+      const music = await renderMusic().catch(() => null);
+      const withAudio = !!music && (await M.ensureAac().catch(() => false));
+      W = cv.width = EW; H = cv.height = EH;
+      const output = new M.Output({ format: new M.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new M.BufferTarget() });
+      const video = new M.CanvasSource(cv, { codec: 'avc', bitrate: 8e6, keyFrameInterval: 2 });
+      output.addVideoTrack(video, { frameRate: 30 });
+      const audio = withAudio ? new M.AudioBufferSource({ codec: 'aac', bitrate: 160e3 }) : null;
+      if (audio) output.addAudioTrack(audio);
+      await output.start();
+      const n = Math.ceil(total * 30);
+      for (let i = 0; i < n; i++) {
+        if (closed || recording.cancel) { await output.cancel(); return true; }
+        drawAt(i / 30);
+        await video.add(i / 30, 1 / 30);
+        if (i % 15 === 0) { msg.textContent = `Création de la vidéo… ${Math.round((100 * i) / n)} %`; btn.textContent = `● ${Math.round((100 * i) / n)} %`; }
+      }
+      video.close();
+      if (audio) { await audio.add(music); audio.close(); }
+      await output.finalize();
+      const file = new File([output.target.buffer], `${(title || 'Souvenirs').replace(/[\\/:*?"<>|]/g, '_')}.mp4`, { type: 'video/mp4' });
+      ready(file);
+      return true;
+    } finally {
+      recording = null;
+      btn.textContent = '⬇︎ Enregistrer la vidéo';
+      btn.disabled = false;
+      size();
+      if (!closed) drawAt(0);
+    }
+  }
+  function ready(file) {
+    msg.hidden = false;
+    msg.innerHTML = `Vidéo prête (${(file.size / 1e6).toFixed(1)} Mo). <button class="film-btn" data-f="save">Télécharger</button>${navigator.canShare && navigator.canShare({ files: [file] }) ? ' <button class="film-btn" data-f="share">Partager</button>' : ''}`;
+    wrap._file = file;
+  }
+
   async function record() {
+    if (window.VideoEncoder) {
+      try { if (await exportMp4()) return; } catch (e) { console.warn('Export WebCodecs impossible, enregistrement en direct', e); }
+    }
     if (!window.MediaRecorder || !cv.captureStream) { toast('Ce navigateur ne sait pas enregistrer de vidéo. Essaie Chrome ou Safari récent.'); return; }
     const types = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'];
     const type = types.find((t) => MediaRecorder.isTypeSupported(t));
@@ -275,10 +372,7 @@ export function openFilm({ items, title, sub, preview, toast, esc }) {
       size();
       if (cancel || closed) return;
       const ext = type.startsWith('video/mp4') ? 'mp4' : 'webm';
-      const file = new File([new Blob(chunks, { type: type.split(';')[0] })], `${(title || 'Souvenirs').replace(/[\\/:*?"<>|]/g, '_')}.${ext}`, { type: type.split(';')[0] });
-      msg.hidden = false;
-      msg.innerHTML = `Vidéo prête (${(file.size / 1e6).toFixed(1)} Mo). <button class="film-btn" data-f="save">Télécharger</button>${navigator.canShare && navigator.canShare({ files: [file] }) ? ' <button class="film-btn" data-f="share">Partager</button>' : ''}`;
-      wrap._file = file;
+      ready(new File([new Blob(chunks, { type: type.split(';')[0] })], `${(title || 'Souvenirs').replace(/[\\/:*?"<>|]/g, '_')}.${ext}`, { type: type.split(';')[0] }));
     };
     rec.start(1000);
     play(true);
