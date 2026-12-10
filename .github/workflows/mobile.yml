@@ -33,7 +33,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
       - name: Dépendances
         run: npm ci
       - name: Préparer l'appli
