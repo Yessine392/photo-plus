@@ -2837,6 +2837,8 @@ $('#menuBtn').onclick = (e) => {
     isAdmin() && !isIOS && ['folder', 'Envoyer un dossier entier', ''],
     isAdmin() && ['google', 'Importer depuis Google Photos', ''],
     isAdmin() && ['snap', 'Importer mes Souvenirs Snapchat', ''],
+    inMobileApp && ['appback', 'Sauvegarde de l’appli', '←'],
+    isAdmin() && !inMobileApp && ['mobileapp', 'Appli mobile (sauvegarde auto)', 'nouveau'],
     isAdmin() && ['iphone', 'Envoyer depuis l’iPhone (Raccourci)', ''],
     isAdmin() && ['autobackup', 'Sauvegarde automatique de l’iPhone', ''],
     ['lang', window.PP_LANG === 'en' ? 'Version française' : 'English version', window.PP_LANG === 'en' ? 'FR' : 'EN'],
@@ -2862,6 +2864,8 @@ $('#menu').addEventListener('click', async (e) => {
   }
   if (act === 'snap') { const { openSnapImport } = await import('./snap.js'); openSnapImport({ dialog, enqueue, toast }); }
   if (act === 'iphone') showIphoneHelp();
+  if (act === 'mobileapp') showMobileApp();
+  if (act === 'appback') location.href = /Android/i.test(navigator.userAgent) ? 'https://localhost/' : 'capacitor://localhost/';
   if (act === 'google') openTakeout();
   if (act === 'folder') $('#folderInput').click();
   if (act === 'account') showAccount();
@@ -2955,6 +2959,24 @@ function showIphoneHelp() {
     <div class="row"><button class="btn" value="copy">Copier l’en-tête</button><button class="btn primary" value="ok">OK</button></div>`, (v) => {
     if (v === 'copy') navigator.clipboard?.writeText(`Bearer ${S.key}`).then(() => toast('En-tête copié'), () => {});
   });
+}
+
+// Appli mobile (dossier mobile/ du dépôt) : sauvegarde automatique de la pellicule en qualité originale.
+const inMobileApp = /PhotoPlusApp/.test(navigator.userAgent);
+const APP_RELEASE = 'https://github.com/Yessine392/photo-plus/releases/tag/appli-test';
+function showMobileApp() {
+  const connect = `photoplus://connect#u=${encodeURIComponent(location.origin)}&k=${encodeURIComponent(S.key)}`;
+  dialog(`
+    <h2>Appli mobile Photo +</h2>
+    <p>Elle sauvegarde <strong>toute seule</strong> la pellicule de ton téléphone, en <strong>qualité originale</strong> : HEIC, vidéos 4K, Live Photos (photo + vidéo), photos animées Android. Ce qui est déjà en ligne n’est jamais renvoyé, option <strong>Wi-Fi uniquement</strong>, progression en direct. Ta photothèque s’ouvre aussi dans l’appli.</p>
+    <p><strong>Android</strong> : télécharge <code>photo-plus.apk</code> sur la page des versions, ouvre-le et autorise l’installation.</p>
+    <p><strong>iPhone</strong> : en attendant l’App Store, l’appli s’installe avec ton identifiant Apple (voir le mode d’emploi <code>mobile/README.md</code>). Le Raccourci reste disponible.</p>
+    <p class="note">Une fois l’appli installée, ouvre ce site <strong>sur le téléphone</strong> et touche « Connecter l’appli » : elle reçoit ton lien secret toute seule. Sinon, copie le lien secret (⋯) et colle-le dans l’appli.</p>
+    <div class="row">
+      <a class="btn" href="${esc(APP_RELEASE)}" target="_blank" rel="noopener">Télécharger</a>
+      <a class="btn primary" href="${esc(connect)}">Connecter l’appli</a>
+    </div>
+    <div class="row"><button class="btn" value="ok">Fermer</button></div>`);
 }
 
 // ---------------------------------------------------------------------------------------

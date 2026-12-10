@@ -959,5 +959,10 @@
  "🔐 Ton lien secret est chiffré sur cet appareil : il est illisible sans ton visage ou ton empreinte.": "🔐 Your secret link is encrypted on this device: it cannot be read without your face or fingerprint.",
  "🔔 Notifications…": "🔔 Notifications…",
  "🙅 Ce n’est pas {0}": "🙅 This is not {0}",
- "🙈 Masquer (album « Masqués », protégé par Face ID)": "🙈 Hide (“Hidden” album, protected by Face ID)"
+ "🙈 Masquer (album « Masqués », protégé par Face ID)": "🙈 Hide (“Hidden” album, protected by Face ID)",
+ "Appli mobile (sauvegarde auto)": "Mobile app (auto backup)",
+ "Sauvegarde de l’appli": "App backup",
+ "Appli mobile Photo +": "Photo + mobile app",
+ "Télécharger": "Download",
+ "Connecter l’appli": "Connect the app"
 }
