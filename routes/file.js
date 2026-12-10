@@ -22,6 +22,9 @@ export default handler(async (req, res, role, { px }) => {
     }),
     p: signer.presign('GET', `${px}p/${b}.jpg`),
     v: signer.presign('GET', `${px}v/${b}.mp4`), // vidéo d'une photo animée Android, si elle existe
+    // version de lecture légère et planche d'images d'une vidéo (si state/video.json les annonce, voir routes/video.js)
+    s: signer.presign('GET', `${px}s/${b}.mp4`),
+    k: signer.presign('GET', `${px}k/${b}.jpg`),
     meta,
   });
 });

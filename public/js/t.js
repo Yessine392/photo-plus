@@ -1,4 +1,5 @@
 import { createViewer } from '/viewer.js';
+import { createPlayerUi } from '/video.js';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
@@ -175,7 +176,8 @@ async function downloadAll() {
 
 const viewerCtx = {
   el: $('#viewer'),
-  fileInfo: async (b) => { const it = items.find((x) => x.b === b); return { o: it.o, p: it._p, dl: it.dl, meta: null }; },
+  fileInfo: async (b) => { const it = items.find((x) => x.b === b); return { o: it.o, p: it._p, dl: it.dl, s: it.sv, k: it.k, meta: null }; },
+  videoInfo: (b) => { const it = items.find((x) => x.b === b); return (it && it.vi) || null; },
   thumbUrl: (it) => it && it.t, isFav: () => false, isAdmin: () => false, placeOf: () => null,
   fmtSize, F, esc, cap, toast,
   onShare: downloadOne, onDownload: downloadOne,
@@ -185,6 +187,8 @@ const viewerCtx = {
   isMine: (c) => !!c.guest && !!myName() && String(c.by || '').toLowerCase() === myName().toLowerCase(),
 };
 const viewer = createViewer(viewerCtx);
+// vidéos : version de lecture légère et bande d'images, si le propriétaire les a préparées (public/video.js)
+viewerCtx.player = createPlayerUi({ el: $('#viewer'), toast, fileInfo: viewerCtx.fileInfo, isAdmin: () => false, videoInfo: viewerCtx.videoInfo });
 viewer.onClosed = () => {};
 
 if (!/^[A-Za-z0-9_-]{22}$/.test(id)) $('#box').innerHTML = '<h1>Lien incomplet</h1><p class="lead">Vérifie que tu as copié le lien en entier.</p>';

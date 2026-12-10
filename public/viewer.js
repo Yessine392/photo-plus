@@ -14,6 +14,7 @@ const ICON = {
   share: '<svg viewBox="0 0 24 24"><path d="M12 3v12M7.5 7.5L12 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   fav: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   favOn: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  trim: '<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="6" cy="18" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8.2 8.2L20 19M8.2 15.8L20 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="2"/></svg>',
   comment: '<svg viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="7.6" r="1.3" fill="currentColor"/></svg>',
@@ -37,6 +38,7 @@ export function createViewer(ctx) {
       <button class="v-btn" data-v="close" aria-label="Fermer">${ICON.close}</button>
       <div class="v-t"><b></b><span></span></div>
       <button class="v-live-btn" data-v="live" aria-label="Lire la photo animée" hidden>LIVE</button>
+      <button class="v-btn" data-v="trim" aria-label="Découper la vidéo" hidden>${ICON.trim}</button>
       <button class="v-btn" data-v="edit" aria-label="Retoucher" hidden>${ICON.edit}</button>
       <button class="v-btn" data-v="play" aria-label="Diaporama">${ICON.play}</button>
     </div>
@@ -185,8 +187,11 @@ export function createViewer(ctx) {
       const f = await fileInfo(entry.it.b);
       if (!entry.media.src) {
         entry.media.preload = 'auto';
-        entry.media.src = f.o;
+        // version de lecture légère (public/video.js) si elle existe, sinon l'original
+        const src = ctx.player ? ctx.player.src(entry.it, f) : f.o;
+        entry.media.src = src;
         entry.media.onerror = () => {
+          if (src !== f.o && entry.media.src === src) { entry.media.src = f.o; return; } // repli sur l'original
           if (!entry.noted) {
             entry.noted = true;
             const note = document.createElement('div');
@@ -239,6 +244,11 @@ export function createViewer(ctx) {
     track.style.transform = '';
     const e = cache.get(it.b);
     if (e.kind === 'video' && !slideTimer) startVideo(e);
+    // bande d'images, découpe (public/video.js)
+    if (ctx.player) {
+      if (e.kind === 'video') fileInfo(it.b).then((f) => { if (open && cur() === it) ctx.player.attach(it, e, f); }).catch(() => {});
+      else ctx.player.attach(null);
+    }
     // précharge les voisines un peu plus loin
     [idx + 2, idx - 2].forEach((j) => list[j] && !list[j].video && fileInfo(list[j].b).catch(() => {}));
     chrome();
@@ -271,6 +281,7 @@ export function createViewer(ctx) {
     $('[data-v="info"]').classList.toggle('on-info', infoOpen);
     $('[data-v="live"]').hidden = !(it.live || it.lv);
     $('[data-v="edit"]').hidden = !(ctx.onEdit && isAdmin() && !it.video && it.p && !it.x);
+    $('[data-v="trim"]').hidden = !(ctx.player && ctx.onTrim && isAdmin() && it.video && !it.x);
     const nc = commentsOf(it.b).filter((c) => !c.r).length;
     const cb = $('[data-v="comment"]');
     cb.hidden = !ctx.onComment;
@@ -368,7 +379,8 @@ export function createViewer(ctx) {
     const btn = $('[data-v="live"]');
     btn.classList.add('on');
     try {
-      const url = it.live ? (await fileInfo(it.live.b)).o : (await fileInfo(it.b)).v;
+      let url;
+      if (it.live) { const f = await fileInfo(it.live.b); url = ctx.player ? ctx.player.src(it.live, f) : f.o; } else url = (await fileInfo(it.b)).v;
       if (!url || cur() !== it) return;
       const slide = slides[1].getBoundingClientRect();
       const r = e.media.getBoundingClientRect();
@@ -596,6 +608,7 @@ export function createViewer(ctx) {
     if (b.classList.contains('next')) { stopSlideshow(); go(1); return; }
     switch (b.dataset.v) {
       case 'close': close(); break;
+      case 'trim': if (ctx.player) ctx.player.startTrim(); break;
       case 'play': if (slideTimer) { stopSlideshow(); setBare(false); } else startSlideshow(); break;
       case 'info': toggleInfo(); break;
       case 'live': playLive(); break;
@@ -897,6 +910,7 @@ export function createViewer(ctx) {
     stopSlideshow();
     clearTimeout(tapTimer);
     for (const e of cache.values()) if (e.kind === 'video') e.media.pause();
+    if (ctx.player) ctx.player.attach(null);
     const a = el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: 'ease-in' });
     a.onfinish = () => {
       if (open) return;

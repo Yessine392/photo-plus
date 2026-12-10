@@ -134,6 +134,12 @@ async function open(req, res) {
     const hasT = new Set(thumbs.map((o) => o.key.slice(px.length + 2, -4)));
     const hasP = new Set(previews.map((o) => o.key.slice(px.length + 2, -4)));
     const comments = s.album ? (await readComments(px).catch(() => ({ data: {} }))).data : {};
+    // vidéos : version de lecture légère, si elle a été préparée (state/video.json, voir routes/video.js)
+    let vids = {}; let trims = {};
+    try {
+      const vj = JSON.parse((await getText(`${px}state/video.json`).catch(() => null)) || '{}') || {};
+      vids = vj.items || {}; trims = vj.trim || {};
+    } catch { vids = {}; }
     const items = [];
     for (const o of originals) {
       const m = /^o\/([^/]+)\/(.+)$/.exec(o.key.slice(px.length));
@@ -145,6 +151,11 @@ async function open(req, res) {
         t: hasT.has(b) ? signer.presign('GET', `${px}t/${b}.jpg`) : null,
         p: hasP.has(b) ? signer.presign('GET', `${px}p/${b}.jpg`) : null,
         o: signer.presign('GET', o.key),
+        ...(isVideo(n) && (vids[b] || trims[b]) ? {
+          vi: { ...(vids[b] || {}), tr: trims[b] || null },
+          sv: vids[b] && vids[b].s > 0 ? signer.presign('GET', `${px}s/${b}.mp4`) : null,
+          k: vids[b] && vids[b].sb ? signer.presign('GET', `${px}k/${b}.jpg`) : null,
+        } : {}),
         dl: signer.presign('GET', o.key, { query: { 'response-content-disposition': DL_HEADER(n) } }),
       });
     }

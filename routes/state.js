@@ -6,9 +6,10 @@ import { getWithEtag, putText } from '../lib/r2.js';
 //  places  : noms des lieux (géocodage inverse mis en cache)
 //  ai      : analyse faite sur l'appareil (mots-clés de la recherche par contenu, netteté, empreintes visuelles)
 //  people  : personnes reconnues (visages regroupés sur l'appareil, prénoms donnés)
-const NAMES = { library: 'state/library.json', places: 'state/places.json', ai: 'state/ai.json', people: 'state/people.json' };
+//  video   : versions de lecture des vidéos (taille, durée, planche d'images) et découpes (l'original n'est jamais modifié)
+const NAMES = { library: 'state/library.json', places: 'state/places.json', ai: 'state/ai.json', people: 'state/people.json', video: 'state/video.json' };
 const MB = 1024 * 1024;
-const MAXES = { ai: 12 * MB, people: 8 * MB };
+const MAXES = { ai: 12 * MB, people: 8 * MB, video: 4 * MB };
 
 export default handler(async (req, res, role, { px }) => {
   // « s » : sur Vercel, le paramètre « name » de l'adresse est écrasé par celui de la route api/[name].js

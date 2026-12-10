@@ -71,6 +71,16 @@ Tout tourne **dans le navigateur** : aucune photo n'est envoyée à un service d
 - **Amis sur Backblaze** : jauge des 10 Go gratuits, alerte à 8 Go, envois bloqués au-delà de 10 Go sauf si l'ami autorise le dépassement.
 - **English version** : ⋯ → English version (sinon la langue du navigateur). Traductions dans `scripts/i18n/en.json`, puis `python3 scripts/i18n/build.py` régénère `public/i18n.js`. Les pages légales restent en français.
 
+## Vidéos fluides partout (décembre 2026)
+
+Tout est calculé **par le navigateur** (WebCodecs + [Mediabunny](https://mediabunny.dev), MPL-2.0, dans `public/vendor/video/`, chargé seulement quand il sert) : aucun serveur de conversion, aucun coût de calcul. Les originaux ne sont jamais modifiés. Code : `public/video.js`, `routes/video.js`, état partagé `state/video.json`.
+
+- **Version de lecture légère** (`s/<base>.mp4`) : H.264 ≈ 720p, 2,5 Mbit/s (≈ 19 Mo par minute), MP4 « démarrage rapide ». Les HEVC/4K de l'iPhone se lisent alors partout et démarrent tout de suite en 4G ; le bouton Télécharger donne toujours l'original. Fabriquée juste après un envoi depuis le site (à partir du fichier local), ou pour les vidéos déjà en ligne (envoyées par le Raccourci…) : ⋯ → Vidéos fluides partout, ou le bouton « Préparer » sur la vidéo. Une vidéo déjà légère (MP4 H.264 ≤ 1080p) est lue telle quelle (rien n'est ajouté). Si un navigateur ne sait pas décoder un format (HEVC sur certains Chrome), la préparation se fait depuis un autre appareil (Safari sur iPhone/Mac).
+- **Affiche et aperçu** : vignette créée si la vidéo n'en avait pas ; planche de 8 à 60 images (`k/<base>.jpg`) pour la bande d'images du lecteur (aperçu en glissant) et le survol des vignettes à la souris.
+- **Découpe sans toucher l'original** : ✂︎ dans la visionneuse, début/fin gardés dans `state/video.json` et respectés à la lecture (aussi sur les liens famille). « ⬇︎ Extrait » et « ＋ Copie » recopient la partie choisie de l'original **sans réencodage** (coupure à l'image clé la plus proche), seuls les morceaux utiles sont lus.
+- **Films souvenirs en MP4** : « Enregistrer la vidéo » calcule le film image par image (1080p, H.264 + AAC), bien plus vite que la lecture, lisible sur iPhone et WhatsApp. Repli sur l'ancien enregistrement en direct si WebCodecs manque.
+- Mettre à jour la bibliothèque : `npm i --no-save esbuild mediabunny@1.66.6 @mediabunny/aac-encoder@1.66.6 && node scripts/build-video.mjs`.
+
 ## Copie de secours chez un autre hébergeur
 
 `.github/workflows/backup.yml` copie chaque nuit tout le bucket R2 vers **Backblaze B2**, chiffré par rclone crypt (contenu et noms). Secrets GitHub à créer : `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `B2_KEY_ID`, `B2_APP_KEY`, `B2_BUCKET`, `BACKUP_PASSWORD`, `BACKUP_SALT`. Sur le bucket B2 (région EU), régler le cycle de vie sur « garder les versions précédentes 30 jours ».
@@ -106,6 +116,8 @@ o/<base>/<nom d'origine>   original, intact
 t/<base>.jpg               vignette ~480 px
 p/<base>.jpg               aperçu ~2048 px
 m/<base>.json              métadonnées (EXIF, lieu, source…)
+s/<base>.mp4               vidéo : version de lecture légère (H.264 ≈ 720p), fabriquée par le navigateur
+k/<base>.jpg               vidéo : planche de petites images (aperçu quand on glisse)
 <base> = AAAAMMJJ-HHMMSS_<identifiant>   (date de prise de vue, heure locale)
 ```
 

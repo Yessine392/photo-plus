@@ -24,6 +24,7 @@ const ROUTES = {
   't': () => import('../routes/t.js'),
   'upload': () => import('../routes/upload.js'),
   'usage': () => import('../routes/usage.js'),
+  'video': () => import('../routes/video.js'),
   'edit': () => import('../routes/edit.js'),
   'welcome': () => import('../routes/welcome.js'),
 };
