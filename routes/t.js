@@ -8,6 +8,7 @@ import { notifyOwner } from '../lib/push.js';
 import { siteUrl } from '../lib/site.js';
 import { guestMessage } from './comments.js';
 import { invalidate, listing } from '../lib/listcache.js';
+import { recordError } from '../lib/monitor.js';
 
 // Ajouts de la famille dans un album partagé (si le propriétaire l'a permis) : au plus 1 Go par fichier,
 // 30 Go par lien en tout, et la place de l'espace (abonné) est vérifiée comme pour ses propres envois.
@@ -65,6 +66,7 @@ export default async function t(req, res) {
     return cfg ? storage.run(cfg, () => open(req, res)) : open(req, res);
   } catch (e) {
     console.error(e);
+    await recordError({ side: 'serveur', message: e.message || String(e), stack: e.stack, where: `${req.method} /api/t (lien partagé)` }, { site: siteUrl(req) });
     send(res, 500, { error: String(e.message || e) });
   }
 }
@@ -153,6 +155,7 @@ async function open(req, res) {
     send(res, 200, { title, message: s.message || '', expires: s.expires, created: s.created, album: !!s.album, comments: !!s.album, contrib: !!(s.album && s.contrib), items });
   } catch (e) {
     console.error(e);
+    await recordError({ side: 'serveur', message: e.message || String(e), stack: e.stack, where: `${req.method} /api/t (lien partagé)` }, { site: siteUrl(req) });
     send(res, 500, { error: String(e.message || e) });
   }
 }

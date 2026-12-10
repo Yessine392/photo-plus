@@ -7,7 +7,7 @@ import { signParts, listParts, completeMultipart, abortMultipart } from '../lib/
  * Suite d'un envoi en morceaux commencé par /api/upload (multipart: true).
  *  POST { action: 'sign', b, name, uploadId, parts: [1, 2, …] }  → { urls: { 1: url, … } }
  *  POST { action: 'list', b, name, uploadId }                    → { parts: [{ n, etag, size }] }  (reprise)
- *  POST { action: 'complete', b, name, uploadId, parts: [{ n, etag }] }
+ *  POST { action: 'complete', b, name, uploadId, parts: [{ n, etag }], size }  (size : taille attendue, vérifiée)
  *  POST { action: 'abort', b, name, uploadId }
  */
 export default handler(async (req, res, role, { px, acct }) => {
@@ -30,6 +30,12 @@ export default handler(async (req, res, role, { px, acct }) => {
       if (!parts.length) return send(res, 400, { error: 'Aucun morceau' });
       await completeMultipart(key, uploadId, parts);
       const h = await head(key);
+      // le stockage accepte d'assembler un sous-ensemble des morceaux : sans ce contrôle, un fichier tronqué serait gardé
+      const want = Number(body.size);
+      if (Number.isFinite(want) && want > 0 && (!h || h.size !== want)) {
+        await del(key);
+        return send(res, 409, { error: `Fichier incomplet (${h ? h.size : 0} octets reçus sur ${want}) : l’envoi va recommencer.`, restart: true });
+      }
       if (acct) {
         // abonné ou ami : le quota est revérifié sur le fichier assemblé
         const full = await checkRoom(acct, px, 0);

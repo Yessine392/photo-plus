@@ -75,7 +75,14 @@ Tout tourne **dans le navigateur** : aucune photo n'est envoyée à un service d
 
 `.github/workflows/backup.yml` copie chaque nuit tout le bucket R2 vers **Backblaze B2**, chiffré par rclone crypt (contenu et noms). Secrets GitHub à créer : `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `B2_KEY_ID`, `B2_APP_KEY`, `B2_BUCKET`, `BACKUP_PASSWORD`, `BACKUP_SALT`. Sur le bucket B2 (région EU), régler le cycle de vie sur « garder les versions précédentes 30 jours ».
 
-Restauration : configurer rclone avec les mêmes remotes (voir le workflow), puis `rclone copy safe: r2:<bucket>` (ou `rclone copy safe: ./dossier-local`). **Sans `BACKUP_PASSWORD` et `BACKUP_SALT`, la copie est illisible** : garde-les dans un gestionnaire de mots de passe.
+Restauration : **voir [docs/RESTAURATION.md](docs/RESTAURATION.md)** (workflow GitHub « Restaurer la copie de secours », éventuellement à une date passée, ou rclone sur son ordinateur). Chaque dimanche, `restore-check.yml` **teste la restauration** (empreintes de tous les fichiers + vraie restauration d'un échantillon d'originaux) et en rend compte au site. **Sans `BACKUP_PASSWORD` et `BACKUP_SALT`, la copie est illisible** : garde-les dans un gestionnaire de mots de passe.
+
+## Fiabilité : tests, intégrité, suivi des erreurs
+
+- **Tests automatiques** (`.github/workflows/tests.yml`, à chaque pull request) : `npm test` (contrôles rapides + API contre un faux S3 qui vérifie les signatures, `test/helpers/fakes3.mjs`), `npm run test:e2e` (vrai navigateur Chromium, Playwright : envoi d'une photo, doublon refusé, visionneuse, aucune erreur JS ni blocage CSP), et le test de restauration avec rclone sur des dossiers simulés.
+- **Envois vérifiés** : le téléphone calcule l'empreinte MD5 de chaque fichier (< 48 Mo) ; elle est signée avec le lien d'envoi (`Content-MD5`), donc le stockage **refuse un fichier abîmé en route**. La même photo déjà présente sous un autre nom n'est pas renvoyée. Un envoi en morceaux dont la taille finale ne correspond pas est refusé.
+- **Contrôle d'intégrité** (`/api/integrity`, menu ⋯ → Vérifier mon installation, et chaque lundi automatiquement) : vignette et métadonnées présentes, taille et empreinte identiques à celles de l'envoi, fichiers orphelins et envois abandonnés (réparables en un clic ; les originaux ne sont jamais effacés).
+- **Suivi des erreurs** gratuit, sans service extérieur : erreurs du serveur et des navigateurs (dont les blocages CSP) regroupées dans `state/errors.json`, notification au propriétaire pour une erreur nouvelle (au plus une par heure), liste dans « Vérifier mon installation ». **Surveillance** (`monitor.yml`) : toutes les heures, GitHub vérifie `/api/errors?health=1` et ouvre un ticket « Site en panne » (e-mail de GitHub) s'il ne répond plus, refermé tout seul ensuite.
 
 ## Export complet
 
@@ -148,6 +155,10 @@ npm run dev            # http://localhost:3000/#k=<ADMIN_KEY>
 ```
 
 Pour le dev local, ajoute `http://localhost:3000` aux `AllowedOrigins` du CORS.
+
+Sans compte Cloudflare : `npm run fake-s3` (faux stockage sur le port 5000), puis `.env` avec `R2_ENDPOINT=http://localhost:3000/s3`, `DEV_S3_PROXY=http://127.0.0.1:5000`, `R2_BUCKET=photos`, `R2_ACCESS_KEY_ID=TESTKEY`, `R2_SECRET_ACCESS_KEY=TESTSECRET`.
+
+Tests : `npm test` (rapide, sans navigateur) ; `npm run test:e2e` (il faut Playwright : `npm i --no-save playwright && npx playwright install chromium`).
 
 ## Abonnements (100 Go pour 1,99 €/mois)
 

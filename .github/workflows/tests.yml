@@ -1,0 +1,38 @@
+# Tests automatiques à chaque pull request (et à chaque mise à jour de main) :
+#  - contrôles rapides (routes, CSP, traductions, fonctions de base) ;
+#  - tests d'API contre un faux stockage S3 qui vérifie les signatures (test/helpers/fakes3.mjs) ;
+#  - tests de bout en bout dans un vrai navigateur Chromium (Playwright) ;
+#  - test de la restauration de la copie de secours avec rclone, sur des dossiers simulés.
+# Aucun secret n'est utilisé : rien ne touche aux vraies photos.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Contrôles rapides et tests d'API
+        run: npm test
+      - name: Installer Chromium (Playwright)
+        run: npm install --no-save --no-package-lock playwright@1.63.0 && npx playwright install --with-deps chromium
+      - name: Tests dans le navigateur
+        run: npm run test:e2e
+      - name: Test de la restauration (rclone)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone jq && scripts/backup/selftest.sh

@@ -772,3 +772,4 @@ details.up-box[open] summary { margin-bottom: 8px; }
 .ck { display: grid; grid-template-columns: 26px 1fr; gap: 8px; align-items: start; padding: 10px 12px; border-radius: 14px; background: var(--card, rgba(127,127,127,.08)); }
 .ck-i { font-size: 18px; line-height: 1.3; }
 .ck .btn { margin-top: 6px; }
+.ck ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
