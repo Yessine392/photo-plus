@@ -1,0 +1,13 @@
+{
+  "name": "photoplus-backup",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sauvegarde automatique de la pellicule vers Photo + (originaux intacts). Plugin Capacitor local.",
+  "main": "index.js",
+  "files": ["android/src/main/", "android/build.gradle", "ios/Sources/", "Package.swift", "index.js"],
+  "peerDependencies": { "@capacitor/core": ">=9.0.0" },
+  "capacitor": {
+    "ios": { "src": "ios" },
+    "android": { "src": "android" }
+  }
+}

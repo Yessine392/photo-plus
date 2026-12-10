@@ -1,0 +1,22 @@
+{
+  "name": "photo-plus-mobile",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Appli Photo + pour iPhone et Android : sauvegarde automatique de la pellicule en qualité originale.",
+  "scripts": {
+    "build": "node scripts/prepare-web.mjs && cap sync",
+    "android": "npm run build && cap open android",
+    "ios": "npm run build && cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/cli": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/ios": "^9.1.1",
+    "photoplus-backup": "file:plugins/photo-backup"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'">
+  <meta name="color-scheme" content="light dark">
+  <title>Photo +</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <!-- 1. Connexion -->
+  <section id="connect" class="screen" hidden>
+    <div class="hero">
+      <div class="logo">＋</div>
+      <h1>Photo +</h1>
+      <p class="muted">Sauvegarde automatique de ton téléphone, en qualité originale.</p>
+    </div>
+    <form id="connectForm" class="card">
+      <label for="link">Ton lien secret Photo +</label>
+      <textarea id="link" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://photo-plus-livid.vercel.app/#k=…"></textarea>
+      <p class="hint muted">Sur le site, menu ⋯ → <b>Copier le lien secret</b>, puis colle-le ici. Ou, sur le site ouvert sur ce téléphone : ⋯ → <b>Appli mobile</b> → <b>Connecter l’appli</b>.</p>
+      <p class="error" id="connectError" hidden></p>
+      <button class="btn primary" type="submit" id="connectBtn">Se connecter</button>
+    </form>
+  </section>
+
+  <!-- 2. Autorisation -->
+  <section id="perm" class="screen" hidden>
+    <div class="hero">
+      <div class="logo">🖼️</div>
+      <h1>Accès à tes photos</h1>
+      <p class="muted">Pour sauvegarder la pellicule, l’appli doit pouvoir la lire. Les fichiers partent uniquement vers <b>ton</b> espace Photo +, tels quels (HEIC, vidéos 4K, Live Photos, photos animées), sans recompression.</p>
+    </div>
+    <div class="card">
+      <p id="permLimited" class="warn" hidden>Tu n’as donné accès qu’à une partie des photos : seules celles-ci seront sauvegardées. Choisis « Autoriser l’accès complet » dans les réglages pour tout sauvegarder.</p>
+      <button class="btn primary" id="permBtn" type="button">Autoriser l’accès aux photos</button>
+      <button class="btn" id="permSettings" type="button" hidden>Ouvrir les réglages</button>
+      <button class="btn ghost" id="permSkip" type="button" hidden>Continuer avec cet accès</button>
+    </div>
+  </section>
+
+  <!-- 3. Sauvegarde -->
+  <section id="main" class="screen" hidden>
+    <header class="top">
+      <h1>Sauvegarde</h1>
+      <span class="pill" id="phase">…</span>
+    </header>
+
+    <div class="card big">
+      <div class="ring" id="ring"><div class="ring-in"><b id="pct">–</b><small id="pctLabel">sauvegardé</small></div></div>
+      <p class="count"><b id="doneN">–</b> sur <b id="totalN">–</b> photos et vidéos</p>
+      <p class="muted" id="pendingTxt"></p>
+      <div class="current" id="currentBox" hidden>
+        <div class="current-name" id="currentName"></div>
+        <div class="bar"><i id="fileBar"></i></div>
+      </div>
+      <p class="error" id="lastError" hidden></p>
+      <div class="row">
+        <button class="btn primary" id="startBtn" type="button">Sauvegarder maintenant</button>
+        <button class="btn" id="stopBtn" type="button" hidden>Pause</button>
+      </div>
+    </div>
+
+    <button class="btn wide" id="openSite" type="button">Ouvrir ma photothèque</button>
+
+    <h2>Réglages</h2>
+    <div class="card list">
+      <label class="sw"><span>Sauvegarde automatique<small class="muted">Les nouvelles photos partent toutes seules.</small></span><input type="checkbox" id="auto"><i></i></label>
+      <label class="sw"><span>Wi-Fi uniquement<small class="muted">Pas de données mobiles utilisées.</small></span><input type="checkbox" id="wifiOnly"><i></i></label>
+      <label class="sw"><span>Vidéos aussi<small class="muted">Originales, quelle que soit leur taille.</small></span><input type="checkbox" id="videos"><i></i></label>
+      <label class="sw" id="cameraOnlyRow" hidden><span>Seulement l’appareil photo<small class="muted">Sinon : aussi WhatsApp, téléchargements…</small></span><input type="checkbox" id="cameraOnly"><i></i></label>
+      <div class="sel">
+        <span>À sauvegarder</span>
+        <select id="sinceMode">
+          <option value="all">Toute la pellicule</option>
+          <option value="today">Seulement les nouvelles</option>
+          <option value="date">À partir d’une date…</option>
+        </select>
+      </div>
+      <div class="sel" id="sinceDateRow" hidden>
+        <span>Depuis le</span>
+        <input type="date" id="sinceDate">
+      </div>
+    </div>
+
+    <div class="card note" id="iosNote" hidden>
+      <b>Sur iPhone</b>, iOS décide quand une appli peut travailler en arrière-plan. Les envois déjà commencés continuent après avoir quitté l’appli ; les nouvelles photos partent à l’ouverture, et pendant la nuit quand l’iPhone charge. Laisse « Actualisation en arrière-plan » activée pour Photo + dans Réglages → Général.
+    </div>
+    <div class="card note" id="androidNote" hidden>
+      <b>Sur Android</b>, la sauvegarde se lance dès qu’une photo est prise (en Wi-Fi si choisi), et toutes les heures pour rattraper le reste. Si ton téléphone « optimise » trop la batterie, mets Photo + en « Sans restriction » (Réglages → Applis → Photo + → Batterie).
+    </div>
+
+    <div class="links">
+      <button class="link" id="recheck" type="button">Tout revérifier</button>
+      <button class="link" id="logout" type="button">Se déconnecter</button>
+    </div>
+    <p class="muted tiny" id="lastRun"></p>
+  </section>
+
+  <script src="capacitor.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

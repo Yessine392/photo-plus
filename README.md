@@ -25,6 +25,10 @@ Mon site personnel pour garder mes photos et vidéos **en qualité originale** (
 
 Favoris et albums sont dans `state/library.json`, les commentaires dans `state/comments.json` (écrit uniquement par le serveur, route `/api/comments`), les noms de lieux dans `state/places.json` (écriture protégée contre les modifications simultanées).
 
+## Appli mobile (sauvegarde automatique)
+
+Le dossier `mobile/` contient une appli iPhone et Android (Capacitor) qui sauvegarde toute seule la pellicule en qualité originale (HEIC, Live Photos, photos animées Android, vidéos), sans doublon, en Wi-Fi seulement si on veut. Builds de test par le workflow « Appli mobile » (APK Android, `.ipa` iPhone à signer). Mode d’emploi, installation et publication dans les stores : [mobile/README.md](mobile/README.md). Sur le site : ⋯ → *Appli mobile*.
+
 ## Sécurité
 
 - Accès uniquement par lien secret (jamais envoyé au serveur dans l'adresse : il est dans le « # »), bucket privé, liens signés courts (1 h originaux, 48 h vignettes), HTTPS forcé (HSTS), chiffrement au repos par R2.
