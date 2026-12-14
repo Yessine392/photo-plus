@@ -1,0 +1,107 @@
+# Construit l'appli mobile Photo + (dossier mobile/) :
+#  - Android : APK installable directement (signé avec la clé ANDROID_KEYSTORE_* si elle existe) ;
+#  - iPhone : appli non signée (.ipa) à signer avec ton identifiant Apple (Sideloadly / AltStore) ou par Xcode.
+# Les fichiers sont joints au build (onglet Actions) et à la pré-version « appli-test » du dépôt.
+name: Appli mobile
+
+on:
+  push:
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/mobile.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Dépendances
+        run: npm ci
+      - name: Préparer l'appli
+        run: node scripts/prepare-web.mjs && npx cap sync android
+      - name: Clé de signature
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/photoplus.keystore"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/photoplus.keystore" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Pas de secret ANDROID_KEYSTORE_B64 : APK signé avec la clé de test du dépôt (pour le Play Store, ajoute une vraie clé)."
+          fi
+      - name: Construire l'APK
+        working-directory: mobile/android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/photo-plus.apk"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: photo-plus-android
+          path: photo-plus.apk
+      - name: Publier dans la pré-version « appli-test »
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view appli-test >/dev/null 2>&1 || gh release create appli-test --prerelease --title "Appli Photo + (test)" --notes "Builds de test de l'appli mobile. Android : photo-plus.apk. iPhone : photo-plus-non-signe.ipa (à signer)." --target "$GITHUB_SHA"
+          gh release upload appli-test photo-plus.apk --clobber
+
+  ios:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Dépendances
+        run: npm ci
+      - name: Préparer l'appli
+        run: node scripts/prepare-web.mjs && npx cap sync ios
+      - name: Version de Xcode
+        run: xcodebuild -version
+      - name: Construire (sans signature)
+        working-directory: mobile/ios/App
+        run: |
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/App.app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/photo-plus-non-signe.ipa" Payload)
+      - uses: actions/upload-artifact@v5
+        with:
+          name: photo-plus-ios-non-signe
+          path: photo-plus-non-signe.ipa
+      - name: Publier dans la pré-version « appli-test »
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view appli-test >/dev/null 2>&1 || gh release create appli-test --prerelease --title "Appli Photo + (test)" --notes "Builds de test de l'appli mobile." --target "$GITHUB_SHA"
+          gh release upload appli-test photo-plus-non-signe.ipa --clobber

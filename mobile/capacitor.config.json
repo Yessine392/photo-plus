@@ -1,0 +1,15 @@
+{
+  "appId": "app.photoplus.mobile",
+  "appName": "Photo +",
+  "webDir": "www",
+  "appendUserAgent": "PhotoPlusApp",
+  "backgroundColor": "#0b0b0f",
+  "server": {
+    "androidScheme": "https",
+    "allowNavigation": ["photo-plus-livid.vercel.app"]
+  },
+  "ios": {
+    "contentInset": "never",
+    "limitsNavigationsToAppBoundDomains": false
+  }
+}

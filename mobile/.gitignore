@@ -1,0 +1,6 @@
+node_modules/
+www/capacitor.js
+*.keystore
+!android/app/test-signing.keystore
+*.jks
+keystore.properties
