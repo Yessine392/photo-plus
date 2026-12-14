@@ -52,9 +52,27 @@ public class BackupWorker extends Worker {
             }
         }
         boolean finished;
+        java.util.concurrent.ScheduledExecutorService ticker = null;
+        if (budget > 8 * 60 * 1000L) {
+            // notification : « 1 234 / 8 423 · 3,2 Mo/s »
+            ticker = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+            final long[] prev = { 0, System.currentTimeMillis() };
+            ticker.scheduleWithFixedDelay(() -> {
+                try {
+                    long now = System.currentTimeMillis();
+                    long bytes = Status.bytesThisRun.get();
+                    double mbs = (bytes - prev[0]) / 1e6 / Math.max(0.5, (now - prev[1]) / 1000.0);
+                    prev[0] = bytes;
+                    prev[1] = now;
+                    String txt = String.format(java.util.Locale.FRANCE, "%,d sur %,d sauvegardées · %.1f Mo/s", Status.done.get(), Status.total, mbs);
+                    setForegroundAsync(foregroundInfo(ctx, txt, Status.done.get(), Status.total));
+                } catch (Exception ignored) {}
+            }, 4, 4, java.util.concurrent.TimeUnit.SECONDS);
+        }
         try {
             finished = new BackupEngine(ctx).run(budget);
         } finally {
+            if (ticker != null) ticker.shutdownNow();
             // toujours se réabonner aux nouvelles photos
             if (store.auto() && store.configured()) watchNewMedia(ctx, store);
         }
@@ -67,6 +85,10 @@ public class BackupWorker extends Worker {
     }
 
     static ForegroundInfo foregroundInfo(Context ctx, String text) {
+        return foregroundInfo(ctx, text, 0, 0);
+    }
+
+    static ForegroundInfo foregroundInfo(Context ctx, String text, int done, int total) {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26 && nm != null && nm.getNotificationChannel(CHANNEL) == null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL, "Sauvegarde des photos", NotificationManager.IMPORTANCE_LOW);
@@ -77,7 +99,8 @@ public class BackupWorker extends Worker {
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setOngoing(true)
-            .setProgress(0, 0, true)
+            .setProgress(Math.max(0, total), Math.max(0, Math.min(done, total)), total <= 0)
+            .setOnlyAlertOnce(true)
             .build();
         if (Build.VERSION.SDK_INT >= 29) return new ForegroundInfo(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         return new ForegroundInfo(NOTIF_ID, n);

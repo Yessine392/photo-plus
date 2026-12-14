@@ -69,7 +69,7 @@ public class PhotoBackupPlugin extends Plugin {
         if (d.has("cameraOnly")) { e.putBoolean("cameraOnly", Boolean.TRUE.equals(call.getBoolean("cameraOnly"))); filtersChanged = true; }
         if (d.has("since")) { e.putLong("since", call.getLong("since", 0L)); filtersChanged = true; }
         e.commit();
-        if (filtersChanged && !Status.running) { Status.total = 0; Status.done = 0; }
+        if (filtersChanged && !Status.running) { Status.total = 0; Status.done.set(0); }
         BackupWorker.schedule(getContext());
         call.resolve(config());
     }
@@ -132,6 +132,17 @@ public class PhotoBackupPlugin extends Plugin {
         call.resolve();
     }
 
+    /** Écran allumé pendant le gros import (l'appli ouverte va plus vite). */
+    @PluginMethod
+    public void keepAwake(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        getActivity().runOnUiThread(() -> {
+            if (on) getActivity().getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getActivity().getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            call.resolve();
+        });
+    }
+
     @PluginMethod
     public void start(PluginCall call) {
         BackupWorker.runNow(getContext());
@@ -157,7 +168,7 @@ public class PhotoBackupPlugin extends Plugin {
                     int n = 0;
                     for (BackupEngine.Item it : all) if (done.contains(it.id)) n++;
                     Status.total = all.size();
-                    Status.done = n;
+                    Status.done.set(n);
                 } catch (Exception ignored) {}
                 call.resolve(withNet(Status.toJS(s), s));
             }).start();
@@ -177,7 +188,7 @@ public class PhotoBackupPlugin extends Plugin {
     public void resetDone(PluginCall call) {
         new Store(getContext()).resetDone();
         Status.total = 0;
-        Status.done = 0;
+        Status.done.set(0);
         call.resolve();
     }
 }

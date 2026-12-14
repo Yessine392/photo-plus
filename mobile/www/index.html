@@ -51,15 +51,23 @@
       <div class="ring" id="ring"><div class="ring-in"><b id="pct">–</b><small id="pctLabel">sauvegardé</small></div></div>
       <p class="count"><b id="doneN">–</b> sur <b id="totalN">–</b> photos et vidéos</p>
       <p class="muted" id="pendingTxt"></p>
-      <div class="current" id="currentBox" hidden>
-        <div class="current-name" id="currentName"></div>
-        <div class="bar"><i id="fileBar"></i></div>
+      <div class="stats" id="stats" hidden>
+        <div><b id="speed">–</b><small>vitesse</small></div>
+        <div><b id="eta">–</b><small>temps restant</small></div>
+        <div><b id="leftSize">–</b><small>à envoyer</small></div>
       </div>
+      <div class="active" id="activeList"></div>
       <p class="error" id="lastError" hidden></p>
       <div class="row">
         <button class="btn primary" id="startBtn" type="button">Sauvegarder maintenant</button>
         <button class="btn" id="stopBtn" type="button" hidden>Pause</button>
       </div>
+    </div>
+
+    <div class="card fast" id="fastCard" hidden>
+      <b>⚡ Import rapide</b>
+      <p class="muted">Pour envoyer toute la photothèque d’un coup : branche le téléphone, reste en Wi-Fi et laisse l’appli ouverte. L’appli envoie plusieurs fichiers à la fois et reprend toute seule après une coupure (les grosses vidéos repartent du dernier morceau reçu).</p>
+      <label class="sw"><span>Garder l’écran allumé pendant l’import</span><input type="checkbox" id="keepAwake"><i></i></label>
     </div>
 
     <button class="btn wide" id="openSite" type="button">Ouvrir ma photothèque</button>

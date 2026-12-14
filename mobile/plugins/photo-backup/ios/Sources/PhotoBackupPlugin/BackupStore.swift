@@ -100,16 +100,34 @@ final class BackupStore {
 
     // MARK: envois en cours (survivent à la fermeture de l'appli)
 
-    /// assetId → { base, remaining }
+    /// assetId → { base, remaining, mp? }
     func pending() -> [String: [String: Any]] {
         lock.lock(); defer { lock.unlock() }
+        return readPending()
+    }
+
+    func setPending(_ p: [String: [String: Any]]) {
+        lock.lock(); defer { lock.unlock() }
+        writePending(p)
+    }
+
+    /// Lecture-modification-écriture atomique (les envois se terminent sur d'autres fils).
+    @discardableResult
+    func updatePending<T>(_ f: (inout [String: [String: Any]]) -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        var p = readPending()
+        let out = f(&p)
+        writePending(p)
+        return out
+    }
+
+    private func readPending() -> [String: [String: Any]] {
         guard let d = try? Data(contentsOf: pendingURL),
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: [String: Any]] else { return [:] }
         return o
     }
 
-    func setPending(_ p: [String: [String: Any]]) {
-        lock.lock(); defer { lock.unlock() }
+    private func writePending(_ p: [String: [String: Any]]) {
         if let d = try? JSONSerialization.data(withJSONObject: p) { try? d.write(to: pendingURL, options: .atomic) }
     }
 }

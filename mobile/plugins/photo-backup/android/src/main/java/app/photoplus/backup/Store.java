@@ -64,6 +64,40 @@ public class Store {
         } catch (Exception ignored) {}
     }
 
+    // --- envois en morceaux en cours (reprise après coupure) ---------------------------
+    private File mpFile(String id) {
+        File d = new File(ctx.getFilesDir(), "photoplus-multipart");
+        //noinspection ResultOfMethodCallIgnored
+        d.mkdirs();
+        return new File(d, id.replaceAll("[^A-Za-z0-9_-]", "_") + ".json");
+    }
+
+    public org.json.JSONObject multipartState(String id) {
+        File f = mpFile(id);
+        if (!f.exists()) return null;
+        // le stockage garde un envoi inachevé environ 7 jours
+        if (System.currentTimeMillis() - f.lastModified() > 6L * 86400000L) { f.delete(); return null; }
+        try (BufferedReader r = new BufferedReader(new FileReader(f))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line);
+            return new org.json.JSONObject(sb.toString());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public void saveMultipart(String id, org.json.JSONObject st) {
+        try (FileWriter w = new FileWriter(mpFile(id), false)) {
+            w.write(st.toString());
+        } catch (Exception ignored) {}
+    }
+
+    public void clearMultipart(String id) {
+        //noinspection ResultOfMethodCallIgnored
+        mpFile(id).delete();
+    }
+
     public synchronized void resetDone() {
         //noinspection ResultOfMethodCallIgnored
         doneFile().delete();

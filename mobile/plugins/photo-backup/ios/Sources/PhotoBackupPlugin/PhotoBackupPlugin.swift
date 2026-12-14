@@ -20,6 +20,7 @@ public class PhotoBackupPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "resetDone", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "keepAwake", returnType: CAPPluginReturnPromise),
     ]
 
     private var engine: BackupEngine { BackupEngine.shared }
@@ -116,6 +117,15 @@ public class PhotoBackupPlugin: CAPPlugin, CAPBridgedPlugin {
             var s = self.engine.status()
             s["permission"] = self.permState()
             call.resolve(s)
+        }
+    }
+
+    /// Écran allumé pendant le gros import : appli au premier plan = aucune limite d'iOS, envoi bien plus rapide.
+    @objc func keepAwake(_ call: CAPPluginCall) {
+        let on = call.getBool("on") ?? false
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = on
+            call.resolve()
         }
     }
 

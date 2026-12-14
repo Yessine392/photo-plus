@@ -27,7 +27,15 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -146,17 +154,28 @@ public class BackupEngine {
         return out;
     }
 
+    static final long MULTIPART_MIN = 48L * 1024 * 1024; // comme le site : au-delà, envoi en morceaux qui reprend
+    static final int BATCH = 24;
+
+    /** Élément préparé : original lu, date et métadonnées prêtes. */
+    static class Prepared {
+        Item it;
+        Uri src;
+        long size;
+        String date;
+        JSONObject meta;
+        JSONObject exif;
+        JSONObject resume; // envoi en morceaux commencé lors d'une passe précédente
+    }
+
     /** Une passe de sauvegarde. Retourne false s'il reste du travail (réseau, temps écoulé, arrêt). */
     public synchronized boolean run(long maxMillis) {
         long t0 = System.currentTimeMillis();
         Status.running = true;
         Status.stopRequested = false;
-        Status.sentThisRun = 0;
-        Status.skippedThisRun = 0;
-        Status.failedThisRun = 0;
-        Status.bytesThisRun = 0;
-        Status.current = "";
+        Status.resetRun();
         boolean complete = false;
+        ExecutorService pool = null;
         try {
             if (!store.configured()) { Status.phase = "idle"; return true; }
             if (!hasMediaPermission(ctx)) { Status.phase = "no-permission"; return true; }
@@ -165,41 +184,113 @@ public class BackupEngine {
             Set<String> done = store.done();
             List<Item> todo = new ArrayList<>();
             int doneCount = 0;
+            long remaining = 0;
             for (Item it : all) {
                 if (done.contains(it.id)) doneCount++;
-                else todo.add(it);
+                else { todo.add(it); remaining += Math.max(0, it.size); }
             }
             Status.total = all.size();
-            Status.done = doneCount;
-            int failures = 0;
-            for (Item it : todo) {
-                if (Status.stopRequested) return false;
+            Status.done.set(doneCount);
+            Status.remainingBytes.set(remaining);
+            // 3 envois à la fois en Wi-Fi, 2 en données mobiles
+            int par = networkOk(ctx, true) ? 3 : 2;
+            Status.parallel = par;
+            pool = Executors.newFixedThreadPool(par);
+            AtomicInteger failuresInARow = new AtomicInteger();
+            AtomicBoolean fatal = new AtomicBoolean(false);
+            for (int i = 0; i < todo.size(); i += BATCH) {
+                if (Status.stopRequested || fatal.get()) return false;
                 if (System.currentTimeMillis() - t0 > maxMillis) return false;
                 if (!networkOk(ctx, store.wifiOnly())) { Status.phase = store.wifiOnly() ? "waiting-wifi" : "offline"; return false; }
-                Status.phase = "uploading";
-                Status.current = it.name;
-                Status.fileProgress = 0;
+                List<Item> batch = todo.subList(i, Math.min(todo.size(), i + BATCH));
+
+                // 1. lecture des dates et métadonnées (en parallèle)
+                Status.phase = "checking";
+                List<Future<Prepared>> fp = new ArrayList<>();
+                for (Item it : batch) fp.add(pool.submit(() -> prepare(it)));
+                List<Prepared> preps = new ArrayList<>();
+                for (Future<Prepared> f : fp) {
+                    try { preps.add(f.get()); } catch (Exception e) { Status.failedThisRun.incrementAndGet(); }
+                }
+                if (preps.isEmpty()) continue;
+
+                // 2. une seule demande au site pour tout le lot : « déjà là » ou liens d'envoi
+                JSONArray items = new JSONArray();
+                for (Prepared p : preps) {
+                    JSONObject one = new JSONObject();
+                    if (p.resume != null) {
+                        one.put("b", p.resume.getString("b"));
+                        one.put("name", p.it.name);
+                        one.put("derivedOnly", true);
+                    } else {
+                        one.put("name", p.it.name);
+                        one.put("size", p.size);
+                        if (p.date != null) one.put("date", p.date);
+                        if (p.size >= MULTIPART_MIN) {
+                            one.put("multipart", true);
+                            one.put("type", p.it.mime == null ? "application/octet-stream" : p.it.mime);
+                        }
+                    }
+                    items.put(one);
+                }
+                JSONArray resp;
                 try {
-                    String b = uploadOne(it);
-                    store.markDone(it.id, b);
-                    Status.done++;
-                    failures = 0;
+                    resp = Http.postJson(store.server() + "/api/upload", store.key(), new JSONObject().put("items", items)).getJSONArray("items");
                 } catch (Http.HttpError e) {
-                    Log.w(TAG, "Échec " + it.name, e);
-                    Status.failedThisRun++;
-                    store.edit().putString("lastError", it.name + " : " + e.getMessage()).apply();
-                    if (e.status == 401 || e.status == 403 || e.status == 413) { Status.phase = "error"; return true; }
-                    if (++failures >= 5) { Status.phase = "error"; return false; }
-                } catch (Exception e) {
-                    Log.w(TAG, "Échec " + it.name, e);
-                    if (Status.stopRequested) return false;
-                    Status.failedThisRun++;
-                    store.edit().putString("lastError", it.name + " : " + e.getMessage()).apply();
-                    if (++failures >= 5) { Status.phase = "error"; return false; }
+                    store.edit().putString("lastError", e.getMessage()).apply();
+                    Status.phase = "error";
+                    if (e.status == 401 || e.status == 403 || e.status == 413) return true;
+                    return false;
+                }
+
+                // 3. envois en parallèle
+                Status.phase = "uploading";
+                List<Future<?>> fu = new ArrayList<>();
+                for (int k = 0; k < preps.size() && k < resp.length(); k++) {
+                    Prepared p = preps.get(k);
+                    JSONObject r = resp.getJSONObject(k);
+                    if (r.optBoolean("exists")) {
+                        store.markDone(p.it.id, r.optString("b"));
+                        Status.done.incrementAndGet();
+                        Status.skippedThisRun.incrementAndGet();
+                        Status.remainingBytes.addAndGet(-Math.max(0, p.it.size));
+                        continue;
+                    }
+                    fu.add(pool.submit(() -> {
+                        if (Status.stopRequested || fatal.get()) return;
+                        Status.active.put(p.it.name, 0.0);
+                        try {
+                            String b = upload(p, r);
+                            store.markDone(p.it.id, b);
+                            Status.done.incrementAndGet();
+                            Status.sentThisRun.incrementAndGet();
+                            failuresInARow.set(0);
+                        } catch (Http.HttpError e) {
+                            Log.w(TAG, "Échec " + p.it.name, e);
+                            Status.failedThisRun.incrementAndGet();
+                            store.edit().putString("lastError", p.it.name + " : " + e.getMessage()).apply();
+                            if (e.status == 401 || e.status == 403 || e.status == 413) fatal.set(true);
+                            if (failuresInARow.incrementAndGet() >= 6) fatal.set(true);
+                        } catch (Exception e) {
+                            Log.w(TAG, "Échec " + p.it.name, e);
+                            if (!Status.stopRequested) {
+                                Status.failedThisRun.incrementAndGet();
+                                store.edit().putString("lastError", p.it.name + " : " + e.getMessage()).apply();
+                                if (failuresInARow.incrementAndGet() >= 6) fatal.set(true);
+                            }
+                        } finally {
+                            Status.active.remove(p.it.name);
+                            Status.remainingBytes.addAndGet(-Math.max(0, p.it.size));
+                        }
+                    }));
+                }
+                for (Future<?> f : fu) {
+                    try { f.get(); } catch (Exception ignored) {}
                 }
             }
-            Status.phase = Status.failedThisRun > 0 ? "error" : "done";
-            if (Status.failedThisRun == 0) store.edit().putString("lastError", "").apply();
+            if (fatal.get()) { Status.phase = "error"; return false; }
+            Status.phase = Status.failedThisRun.get() > 0 ? "error" : "done";
+            if (Status.failedThisRun.get() == 0) store.edit().putString("lastError", "").apply();
             complete = true;
             return true;
         } catch (Exception e) {
@@ -208,10 +299,12 @@ public class BackupEngine {
             store.edit().putString("lastError", String.valueOf(e.getMessage())).apply();
             return false;
         } finally {
+            if (pool != null) pool.shutdownNow();
             Status.running = false;
-            Status.current = "";
-            store.edit().putLong("lastRun", System.currentTimeMillis()).putInt("failed", Status.failedThisRun).apply();
-            if (!complete && Status.phase.equals("uploading")) Status.phase = "paused";
+            Status.active.clear();
+            Status.parallel = 0;
+            store.edit().putLong("lastRun", System.currentTimeMillis()).putInt("failed", Status.failedThisRun.get()).apply();
+            if (!complete && (Status.phase.equals("uploading") || Status.phase.equals("checking"))) Status.phase = "paused";
         }
     }
 
@@ -235,13 +328,15 @@ public class BackupEngine {
         return f.format(new Date(ms));
     }
 
-    /** Envoie un élément ; retourne son identifiant Photo + (base). */
-    String uploadOne(Item it) throws Exception {
-        Uri src = originalUri(it);
-        long size = realSize(src, it.size);
+    /** Lit la date de prise de vue et les métadonnées (comme le site). */
+    Prepared prepare(Item it) throws Exception {
+        Prepared p = new Prepared();
+        p.it = it;
+        p.src = originalUri(it);
+        p.size = realSize(p.src, it.size);
         JSONObject meta = new JSONObject();
         meta.put("originalName", it.name);
-        meta.put("size", size);
+        meta.put("size", p.size);
         meta.put("type", it.mime == null ? "" : it.mime);
         meta.put("kind", it.video ? "video" : "image");
         meta.put("source", "appli Android");
@@ -249,7 +344,7 @@ public class BackupEngine {
         String dateSource = "appli";
         JSONObject exif = new JSONObject();
         if (!it.video) {
-            try (InputStream in = cr.openInputStream(src)) {
+            try (InputStream in = cr.openInputStream(p.src)) {
                 if (in != null) {
                     ExifInterface ex = new ExifInterface(in);
                     String dto = ex.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
@@ -285,7 +380,7 @@ public class BackupEngine {
         } else {
             MediaMetadataRetriever mr = new MediaMetadataRetriever();
             try {
-                mr.setDataSource(ctx, src);
+                mr.setDataSource(ctx, p.src);
                 String loc = mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION);
                 if (loc != null) {
                     Matcher m = Pattern.compile("([+-]\\d+(?:\\.\\d+)?)([+-]\\d+(?:\\.\\d+)?)").matcher(loc);
@@ -309,49 +404,59 @@ public class BackupEngine {
         }
         if (it.width > 0) { exif.put("width", it.width); exif.put("height", it.height); }
         meta.put("exif", exif);
+        p.date = date;
+        p.meta = meta;
+        p.exif = exif;
+        p.resume = store.multipartState(it.id);
+        if (p.resume != null && p.resume.optLong("size") != p.size) { store.clearMultipart(it.id); p.resume = null; }
+        return p;
+    }
 
-        // 1. demande des liens d'envoi (le serveur répond « exists » si ce fichier est déjà là)
-        JSONObject req = new JSONObject();
-        JSONObject one = new JSONObject();
-        one.put("name", it.name);
-        one.put("size", size);
-        if (date != null) one.put("date", date);
-        req.put("items", new JSONArray().put(one));
-        JSONObject r = Http.postJson(store.server() + "/api/upload", store.key(), req).getJSONArray("items").getJSONObject(0);
+    /** Envoie un élément préparé avec les liens du site ; retourne son identifiant Photo + (base). */
+    String upload(Prepared p, JSONObject r) throws Exception {
+        Item it = p.it;
         if (r.has("error")) throw new Http.HttpError(400, r.getString("error"));
-        String b = r.optString("b");
-        if (r.optBoolean("exists")) {
-            Status.skippedThisRun++;
-            return b;
-        }
+        String b = p.resume != null ? p.resume.getString("b") : r.optString("b");
+        AtomicLong lastSent = new AtomicLong();
+        Http.Progress prog = (sent) -> {
+            Status.bytesThisRun.addAndGet(sent - lastSent.getAndSet(sent));
+            Status.active.put(it.name, p.size > 0 ? (double) sent / p.size : 0);
+        };
 
-        // 2. l'original, octet pour octet
-        final Uri fsrc = src;
-        final long fsize = size;
-        IOException last = null;
-        for (int i = 0; i < 2; i++) {
-            try {
-                Http.put(r.getString("o"), () -> cr.openInputStream(fsrc), size, it.mime == null ? "application/octet-stream" : it.mime, (sent) -> {
-                    Status.fileProgress = fsize > 0 ? (double) sent / fsize : 0;
-                });
-                last = null;
-                break;
-            } catch (Http.HttpError e) {
-                throw e;
-            } catch (IOException e) {
-                last = e;
-                if (Status.stopRequested) throw e;
-                Thread.sleep(3000);
+        // 1. l'original, octet pour octet
+        if (p.resume != null || r.has("uploadId")) {
+            JSONObject st = p.resume;
+            if (st == null) {
+                st = new JSONObject().put("b", b).put("uploadId", r.getString("uploadId")).put("partSize", r.getLong("partSize")).put("size", p.size);
+                store.saveMultipart(it.id, st);
             }
+            uploadMultipart(p, st, prog);
+            store.clearMultipart(it.id);
+        } else {
+            IOException last = null;
+            for (int i = 0; i < 3; i++) {
+                try {
+                    lastSent.set(0);
+                    Http.put(r.getString("o"), () -> cr.openInputStream(p.src), p.size, it.mime == null ? "application/octet-stream" : it.mime, prog);
+                    last = null;
+                    break;
+                } catch (Http.HttpError e) {
+                    throw e;
+                } catch (IOException e) {
+                    last = e;
+                    Status.bytesThisRun.addAndGet(-lastSent.getAndSet(0));
+                    if (Status.stopRequested) throw e;
+                    Thread.sleep(3000L * (i + 1));
+                }
+            }
+            if (last != null) throw last;
         }
-        if (last != null) throw last;
-        Status.bytesThisRun += size;
 
-        // 3. vignette et aperçu
+        // 2. vignette et aperçu
         try {
             Bitmap big = cr.loadThumbnail(it.uri, new Size(2048, 2048), null);
             int w = big.getWidth(), h = big.getHeight();
-            if (exif.optInt("width", 0) == 0) { exif.put("width", w); exif.put("height", h); }
+            if (p.exif.optInt("width", 0) == 0) { p.exif.put("width", w); p.exif.put("height", h); }
             byte[] preview = jpeg(big, it.video ? 1280 : 2048, 86);
             byte[] thumb = jpeg(big, 480, 80);
             Http.putBytes(r.getString("t"), thumb, "image/jpeg");
@@ -360,24 +465,119 @@ public class BackupEngine {
             Log.w(TAG, "Vignette impossible " + it.name + " (le site la fera)", e);
         }
 
-        // 4. photo animée (Motion Photo Google / Samsung) : la vidéo collée au JPEG est recopiée à part
-        if (!it.video && r.has("v") && size > 20000 && size < 80_000_000 && it.name.toLowerCase(Locale.ROOT).matches(".*\\.(jpe?g|heic|heif)$")) {
+        // 3. photo animée (Motion Photo Google / Samsung) : la vidéo collée au JPEG est recopiée à part
+        if (!it.video && r.has("v") && p.size > 20000 && p.size < 80_000_000 && it.name.toLowerCase(Locale.ROOT).matches(".*\\.(jpe?g|heic|heif)$")) {
             try {
-                byte[] mv = motionVideo(readAll(src, size));
+                byte[] mv = motionVideo(readAll(p.src, p.size));
                 if (mv != null) {
                     Http.putBytes(r.getString("v"), mv, "video/mp4");
-                    meta.put("motion", mv.length);
+                    p.meta.put("motion", mv.length);
                 }
             } catch (Exception e) {
                 Log.w(TAG, "Photo animée illisible " + it.name, e);
             }
         }
 
-        // 5. métadonnées
-        meta.put("uploadedAt", isoUtc(System.currentTimeMillis()));
-        Http.putBytes(r.getString("m"), meta.toString().getBytes("UTF-8"), "application/json");
-        Status.sentThisRun++;
+        // 4. métadonnées
+        p.meta.put("uploadedAt", isoUtc(System.currentTimeMillis()));
+        Http.putBytes(r.getString("m"), p.meta.toString().getBytes("UTF-8"), "application/json");
         return b;
+    }
+
+    /**
+     * Gros fichier : morceaux de 16 Mo envoyés directement au stockage. Après une coupure (réseau, téléphone éteint,
+     * appli fermée), seuls les morceaux manquants repartent : l'identifiant d'envoi est gardé sur le téléphone.
+     */
+    private void uploadMultipart(Prepared p, JSONObject st, Http.Progress prog) throws Exception {
+        String api = store.server() + "/api/multipart";
+        String b = st.getString("b");
+        String uploadId = st.getString("uploadId");
+        long partSize = st.getLong("partSize");
+        int count = (int) ((p.size + partSize - 1) / partSize);
+        Map<Integer, String> etags = new TreeMap<>();
+        if (p.resume != null) {
+            try {
+                JSONArray parts = Http.postJson(api, store.key(), new JSONObject().put("action", "list").put("b", b).put("name", p.it.name).put("uploadId", uploadId)).getJSONArray("parts");
+                for (int i = 0; i < parts.length(); i++) {
+                    JSONObject q = parts.getJSONObject(i);
+                    int n = q.getInt("n");
+                    long expect = Math.min(partSize, p.size - (long) (n - 1) * partSize);
+                    if (q.optLong("size") == expect) etags.put(n, q.getString("etag"));
+                }
+            } catch (Http.HttpError e) {
+                if (e.status == 410 || e.status == 404) {
+                    // envoi expiré côté stockage : on recommencera depuis le début
+                    store.clearMultipart(p.it.id);
+                    throw new IOException("Envoi expiré, il va recommencer");
+                }
+                throw e;
+            }
+        }
+        long already = 0;
+        for (int n : etags.keySet()) already += Math.min(partSize, p.size - (long) (n - 1) * partSize);
+        final long base0 = already;
+        if (already > 0) prog.onBytes(already);
+        List<Integer> missing = new ArrayList<>();
+        for (int n = 1; n <= count; n++) if (!etags.containsKey(n)) missing.add(n);
+        long sentSoFar = already;
+        for (int i = 0; i < missing.size(); i += 100) {
+            List<Integer> group = missing.subList(i, Math.min(missing.size(), i + 100));
+            JSONObject urls = Http.postJson(api, store.key(), new JSONObject().put("action", "sign").put("b", b).put("name", p.it.name)
+                .put("uploadId", uploadId).put("parts", new JSONArray(group))).getJSONObject("urls");
+            for (int n : group) {
+                if (Status.stopRequested) throw new IOException("Arrêté");
+                final long off = (long) (n - 1) * partSize;
+                final long len = Math.min(partSize, p.size - off);
+                final long before = sentSoFar;
+                String etag = null;
+                for (int attempt = 0; attempt < 4 && etag == null; attempt++) {
+                    try {
+                        etag = Http.put(urls.getString(String.valueOf(n)), () -> openAt(p.src, off, len), len, null, (s) -> prog.onBytes(before + s));
+                    } catch (Http.HttpError e) {
+                        if (e.status == 403 || e.status == 404) throw e;
+                        Thread.sleep(2000L * (attempt + 1));
+                    } catch (IOException e) {
+                        if (Status.stopRequested) throw e;
+                        prog.onBytes(before);
+                        Thread.sleep(2000L * (attempt + 1));
+                        // réseau coupé : on attend qu'il revienne
+                        for (int w = 0; w < 60 && !networkOk(ctx, store.wifiOnly()); w++) Thread.sleep(5000);
+                    }
+                }
+                if (etag == null || etag.isEmpty()) throw new IOException("Morceau " + n + " non envoyé");
+                etags.put(n, etag);
+                sentSoFar = before + len;
+            }
+        }
+        JSONArray parts = new JSONArray();
+        for (Map.Entry<Integer, String> e : etags.entrySet()) parts.put(new JSONObject().put("n", e.getKey()).put("etag", e.getValue()));
+        Http.postJson(api, store.key(), new JSONObject().put("action", "complete").put("b", b).put("name", p.it.name).put("uploadId", uploadId).put("parts", parts));
+        if (base0 > 0) Log.i(TAG, "Reprise réussie " + p.it.name);
+    }
+
+    /** Flux qui commence à `off` et s'arrête après `len` octets. */
+    private InputStream openAt(Uri u, long off, long len) throws IOException {
+        android.os.ParcelFileDescriptor pfd = cr.openFileDescriptor(u, "r");
+        if (pfd == null) throw new IOException("Fichier illisible");
+        java.io.FileInputStream fis = new java.io.FileInputStream(pfd.getFileDescriptor()) {
+            @Override public void close() throws IOException { super.close(); pfd.close(); }
+        };
+        fis.getChannel().position(off);
+        return new java.io.FilterInputStream(fis) {
+            long left = len;
+            @Override public int read() throws IOException {
+                if (left <= 0) return -1;
+                int c = super.read();
+                if (c >= 0) left--;
+                return c;
+            }
+            @Override public int read(byte[] buf, int o, int l) throws IOException {
+                if (left <= 0) return -1;
+                int n = super.read(buf, o, (int) Math.min(l, left));
+                if (n > 0) left -= n;
+                return n;
+            }
+        };
     }
 
     private byte[] readAll(Uri u, long size) throws IOException {

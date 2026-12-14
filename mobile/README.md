@@ -10,6 +10,16 @@ Une vraie appli qui **sauvegarde toute seule la pellicule** vers ton espace Phot
 - Vignette, aperçu et informations (appareil, objectif, ISO, lieu…) sont préparés par le téléphone : les photos apparaissent tout de suite sur le site, sans « Préparation des aperçus ».
 - « Ouvrir ma photothèque » affiche le site dans l’appli (menu ⋯ → *Sauvegarde de l’appli* pour revenir).
 
+## Import rapide de toute la photothèque
+
+Pour le premier import (des milliers de photos) :
+
+- **Vérification par lots** : l’appli demande au site, 24 (Android) ou 40 (iPhone) éléments à la fois, ce qui est déjà en ligne. Ce qui y est déjà (envoyé par le site, le Raccourci ou une autre appli) est coché en une seconde, sans rien relire ni renvoyer.
+- **Plusieurs envois à la fois** : 3 en parallèle sur Android (2 en données mobiles) ; sur iPhone, 3 éléments préparés en même temps et jusqu’à 8 confiés à iOS, qui les envoie en parallèle.
+- **Reprise après coupure** : au-delà de 48 Mo (vidéos), envoi en morceaux de 16 Mo, comme sur le site. Réseau coupé, appli fermée, téléphone redémarré : seuls les morceaux manquants repartent (l’envoi inachevé reste valable ~7 jours).
+- **Progression claire** : x sur y, vitesse (Mo/s), temps restant, Go restants, fichiers en cours ; sur Android la notification affiche aussi « x sur y · Mo/s ».
+- **Écran allumé pendant l’import** (activé par défaut) : appli au premier plan = aucune limite du système, c’est le plus rapide, surtout sur iPhone. Conseil : téléphone branché, en Wi-Fi.
+
 ## Comment ça marche
 
 `www/` est l’écran de l’appli (HTML/JS sans outil de build). Le travail est fait en natif par le plugin local `plugins/photo-backup/` :

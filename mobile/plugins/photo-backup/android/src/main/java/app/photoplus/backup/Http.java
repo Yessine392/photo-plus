@@ -44,15 +44,15 @@ public class Http {
         }
     }
 
-    /** PUT d'un contenu de taille connue, avec suivi de progression. */
-    public static void put(String url, Source src, long length, String type, Progress progress) throws IOException {
+    /** PUT d'un contenu de taille connue, avec suivi de progression. Renvoie l'ETag donné par le stockage. */
+    public static String put(String url, Source src, long length, String type, Progress progress) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         try {
             c.setConnectTimeout(20000);
             c.setReadTimeout(120000);
             c.setRequestMethod("PUT");
             c.setDoOutput(true);
-            c.setRequestProperty("Content-Type", type);
+            if (type != null) c.setRequestProperty("Content-Type", type);
             c.setFixedLengthStreamingMode(length);
             long sent = 0;
             byte[] buf = new byte[256 * 1024];
@@ -70,6 +70,8 @@ public class Http {
                 String txt = readAll(c.getErrorStream());
                 throw new HttpError(code, "Envoi refusé par le stockage (" + code + ") " + (txt.length() > 200 ? txt.substring(0, 200) : txt));
             }
+            String etag = c.getHeaderField("ETag");
+            return etag == null ? "" : etag;
         } finally {
             c.disconnect();
         }

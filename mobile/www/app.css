@@ -69,3 +69,12 @@ textarea { resize: none; font-size: 14px; word-break: break-all; }
 .links { display: flex; justify-content: center; gap: 24px; margin: 18px 0 6px; }
 .link { background: none; border: 0; color: var(--accent); font: inherit; padding: 8px; }
 #logout { color: var(--danger); }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0 4px; }
+.stats div { background: var(--fill); border-radius: 12px; padding: 8px 4px; display: grid; }
+.stats b { font-size: 17px; }
+.stats small { color: var(--muted); font-size: 12px; }
+.active { margin: 10px 0 4px; text-align: left; }
+.active .current { margin: 8px 0 0; }
+.fast b { color: var(--text); }
+.fast p { font-size: 14px; margin: 6px 0 4px; }
+.fast .sw { border-top: 1px solid var(--line); font-weight: 600; }

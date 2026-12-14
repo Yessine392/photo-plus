@@ -7,18 +7,22 @@ import BackgroundTasks
 
 /// Sauvegarde de la pellicule iPhone vers Photo +.
 ///
-/// Pour chaque photo ou vidéo :
-///  1. l'original est extrait tel quel de la photothèque (HEIC, vidéo HEVC, RAW, et la vidéo d'une Live Photo),
-///     téléchargé depuis iCloud si l'iPhone n'en garde qu'une version optimisée ;
-///  2. le serveur donne des liens d'envoi (ou répond « exists » si le fichier est déjà dans Photo +) ;
-///  3. vignette, aperçu et métadonnées sont envoyés tout de suite (petits) ;
-///  4. l'original part par une session d'envoi « en arrière-plan » d'iOS, qui continue même
-///     quand on quitte l'appli.
+/// Pour aller vite sur une grosse photothèque :
+///  1. vérification par lots de 40 auprès du site, **sans extraire les fichiers** (nom, taille, date) :
+///     ce qui est déjà en ligne est coché tout de suite ;
+///  2. jusqu'à 3 éléments préparés en même temps (original extrait tel quel, téléchargé depuis iCloud si besoin,
+///     vignette, aperçu, métadonnées) et jusqu'à 8 en cours d'envoi ;
+///  3. les originaux partent par la session d'envoi « en arrière-plan » d'iOS, qui continue quand on quitte
+///     l'appli ; au-delà de 48 Mo, en morceaux de 16 Mo : après une coupure, seuls les morceaux manquants repartent.
 final class BackupEngine: NSObject {
     static let shared = BackupEngine()
 
     static let processingTaskId = "app.photoplus.mobile.backup"
     static let refreshTaskId = "app.photoplus.mobile.refresh"
+    static let multipartMin: Int64 = 48 * 1024 * 1024
+    static let checkBatch = 40
+    static let parallelPrepare = 3
+    static let maxInFlight = 8
 
     let store = BackupStore.shared
     private let lock = NSLock()
@@ -30,16 +34,18 @@ final class BackupEngine: NSObject {
     private var bgCompletion: [String: () -> Void] = [:]
     private var observing = false
 
-    // état lu par l'écran
+    // état lu par l'écran (protégé par `lock` pour ce qui change sur plusieurs fils)
     private(set) var phase = "idle"
-    private(set) var current = ""
-    private(set) var fileProgress = 0.0
+    private var activeFiles: [String: Double] = [:]
+    private var taskProgress: [Int: Int64] = [:]
     private(set) var total = 0
     private(set) var doneCount = 0
     private(set) var sent = 0
     private(set) var skipped = 0
     private(set) var failed = 0
     private(set) var bytes: Int64 = 0
+    private(set) var remainingBytes: Int64 = -1
+    private(set) var startedAt: Double = 0
 
     private lazy var wifiSession: URLSession = makeSession(wifiOnly: true)
     private lazy var anySession: URLSession = makeSession(wifiOnly: false)
@@ -58,8 +64,14 @@ final class BackupEngine: NSObject {
         c.allowsCellularAccess = !wifiOnly
         c.allowsExpensiveNetworkAccess = !wifiOnly
         c.allowsConstrainedNetworkAccess = !wifiOnly
+        c.httpMaximumConnectionsPerHost = 6
         c.timeoutIntervalForResource = 7 * 24 * 3600
         return URLSession(configuration: c, delegate: self, delegateQueue: nil)
+    }
+
+    private func locked<T>(_ f: () -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        return f()
     }
 
     // MARK: lancement de l'appli
@@ -85,7 +97,7 @@ final class BackupEngine: NSObject {
     }
 
     func handleEventsForBackgroundSession(_ identifier: String, completion: @escaping () -> Void) {
-        lock.lock(); bgCompletion[identifier] = completion; lock.unlock()
+        locked { bgCompletion[identifier] = completion }
         _ = identifier.hasSuffix("wifi") ? wifiSession : anySession
     }
 
@@ -114,16 +126,16 @@ final class BackupEngine: NSObject {
         }
     }
 
-    /// Quelques secondes de plus quand on quitte l'appli, pour finir de préparer l'élément en cours.
+    /// Quelques secondes de plus quand on quitte l'appli, pour confier à iOS les envois en préparation.
     private func keepAliveAfterLeaving() {
-        guard runTask != nil else { return }
+        guard let current = locked({ runTask }) else { return }
         var id: UIBackgroundTaskIdentifier = .invalid
         id = UIApplication.shared.beginBackgroundTask(withName: "photoplus") {
             self.stop()
             UIApplication.shared.endBackgroundTask(id)
         }
         Task {
-            _ = await runTask?.value
+            _ = await current.value
             UIApplication.shared.endBackgroundTask(id)
         }
     }
@@ -144,9 +156,6 @@ final class BackupEngine: NSObject {
     // MARK: commandes
 
     func start() {
-        lock.lock()
-        let running = runTask != nil
-        lock.unlock()
         if running { return }
         stopRequested = false
         _ = Task { await self.runPass(budget: 6 * 3600) }
@@ -156,10 +165,7 @@ final class BackupEngine: NSObject {
         stopRequested = true
     }
 
-    var running: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return runTask != nil
-    }
+    var running: Bool { locked { runTask != nil } }
 
     func networkOk() -> Bool {
         let p = path ?? monitor.currentPath
@@ -169,23 +175,40 @@ final class BackupEngine: NSObject {
 
     func status() -> [String: Any] {
         let pend = store.pending()
+        let (act, rem, b) = locked { (activeFiles, remainingBytes, bytes) }
+        let list: [[String: Any]] = act.sorted { $0.key < $1.key }.map { ["name": $0.key, "progress": $0.value] }
         return [
             "running": running || !pend.isEmpty,
             "phase": phase,
-            "current": current,
-            "fileProgress": fileProgress,
+            "active": list,
+            "current": list.first?["name"] as? String ?? "",
+            "fileProgress": list.first?["progress"] as? Double ?? 0,
             "total": total,
             "done": doneCount,
             "pending": max(0, total - doneCount),
             "inFlight": pend.count,
+            "parallel": BackupEngine.parallelPrepare,
             "sent": sent,
             "skipped": skipped,
             "failed": failed,
-            "bytes": bytes,
+            "bytes": b,
+            "remainingBytes": rem,
+            "startedAt": startedAt,
             "lastRun": store.lastRun,
             "lastError": store.lastError,
             "networkOk": networkOk(),
         ]
+    }
+
+    private func setActive(_ name: String, _ p: Double?) {
+        locked { if let p = p { activeFiles[name] = p } else { activeFiles.removeValue(forKey: name) } }
+    }
+
+    private func addBytes(_ n: Int64) {
+        locked {
+            bytes += n
+            if remainingBytes > 0 { remainingBytes = max(0, remainingBytes - n) }
+        }
     }
 
     // MARK: liste de la pellicule
@@ -220,6 +243,26 @@ final class BackupEngine: NSObject {
         doneCount = n
     }
 
+    /// Les fichiers d'origine d'un élément : photo (+ RAW) (+ vidéo de la Live Photo), ou vidéo.
+    func originals(_ asset: PHAsset) -> [PHAssetResource] {
+        let res = PHAssetResource.assetResources(for: asset)
+        var picks: [PHAssetResource] = []
+        if asset.mediaType == .video {
+            if let v = res.first(where: { $0.type == .video }) ?? res.first(where: { $0.type == .fullSizeVideo }) { picks.append(v) }
+        } else {
+            if let p = res.first(where: { $0.type == .photo }) ?? res.first(where: { $0.type == .fullSizePhoto }) { picks.append(p) }
+            if let alt = res.first(where: { $0.type == .alternatePhoto }) { picks.append(alt) }
+            if let v = res.first(where: { $0.type == .pairedVideo }) { picks.append(v) }
+        }
+        return picks
+    }
+
+    /// Taille d'un original sans l'extraire (renseignée par Photos ; -1 si inconnue).
+    func knownSize(_ r: PHAssetResource) -> Int64 {
+        guard r.responds(to: NSSelectorFromString("fileSize")) else { return -1 }
+        return (r.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? -1
+    }
+
     // MARK: une passe de sauvegarde
 
     @discardableResult
@@ -233,15 +276,18 @@ final class BackupEngine: NSObject {
         runTask = t
         lock.unlock()
         let ok = await t.value
-        lock.lock(); runTask = nil; lock.unlock()
+        locked { runTask = nil }
         return ok
     }
 
     private func pass(budget: TimeInterval) async -> Bool {
         let t0 = Date()
-        sent = 0; skipped = 0; failed = 0; bytes = 0; current = ""
+        locked {
+            sent = 0; skipped = 0; failed = 0; bytes = 0; activeFiles = [:]; remainingBytes = -1
+            startedAt = Date().timeIntervalSince1970 * 1000
+        }
         defer {
-            current = ""
+            locked { activeFiles = [:] }
             store.lastRun = Date().timeIntervalSince1970 * 1000
         }
         guard store.configured else { phase = "idle"; return true }
@@ -257,37 +303,55 @@ final class BackupEngine: NSObject {
         }
         total = all.count
         doneCount = n
+        // volume restant (tailles connues par Photos)
+        var rem: Int64 = 0
+        for a in todo { for r in originals(a) { rem += max(0, knownSize(r)) } }
+        locked { remainingBytes = rem }
+
         var failuresInARow = 0
-        for asset in todo {
-            if stopRequested { phase = "paused"; return false }
-            if Date().timeIntervalSince(t0) > budget { phase = "paused"; return false }
-            if store.pending()[asset.localIdentifier] != nil { continue }
-            // pas plus de 2 éléments en attente d'envoi (place sur le téléphone)
-            while store.pending().count >= 2 {
-                if stopRequested || Date().timeIntervalSince(t0) > budget { phase = "paused"; return false }
-                try? await Task.sleep(nanoseconds: 400_000_000)
-            }
+        var i = 0
+        while i < todo.count {
+            if stopRequested || Date().timeIntervalSince(t0) > budget { phase = "paused"; return false }
             if !networkOk() { phase = store.wifiOnly ? "waiting-wifi" : "offline"; return false }
-            phase = "uploading"
+            let batch = Array(todo[i..<min(todo.count, i + BackupEngine.checkBatch)])
+            i += batch.count
+
+            // 1. vérification rapide du lot (sans rien extraire)
+            phase = "checking"
+            let toSend: [PHAsset]
             do {
-                try await backup(asset)
-                failuresInARow = 0
+                toSend = try await precheck(batch)
             } catch let e as HttpError {
-                failed += 1
-                store.lastError = "\(current) : \(e.message)"
+                store.lastError = e.message
                 if [401, 403, 413].contains(e.status) { phase = "error"; return true }
-                failuresInARow += 1
+                toSend = batch
             } catch {
-                if stopRequested { phase = "paused"; return false }
-                failed += 1
-                store.lastError = "\(current) : \(error.localizedDescription)"
-                failuresInARow += 1
+                toSend = batch
             }
-            if failuresInARow >= 5 { phase = "error"; return false }
+
+            // 2. préparation en parallèle (3 à la fois), envois confiés à iOS
+            await withTaskGroup(of: Bool.self) { group in
+                var inGroup = 0
+                var idx = 0
+                while true {
+                    while inGroup < BackupEngine.parallelPrepare, idx < toSend.count, !stopRequested, failuresInARow < 6 {
+                        if !(await roomForMore(t0: t0, budget: budget)) { break }
+                        let a = toSend[idx]
+                        idx += 1
+                        group.addTask { await self.backupSafely(a) }
+                        inGroup += 1
+                    }
+                    guard let ok = await group.next() else { break }
+                    inGroup -= 1
+                    if ok { failuresInARow = 0 } else { failuresInARow += 1 }
+                }
+            }
+            if failuresInARow >= 6 { phase = "error"; return false }
+            if stopRequested { phase = "paused"; return false }
         }
         // attendre la fin des derniers envois (si l'appli reste ouverte)
+        phase = "uploading"
         while !store.pending().isEmpty && !stopRequested && Date().timeIntervalSince(t0) < budget {
-            phase = "uploading"
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
         phase = failed > 0 ? "error" : (store.pending().isEmpty ? "done" : "uploading")
@@ -295,15 +359,112 @@ final class BackupEngine: NSObject {
         return true
     }
 
-    /// Envois perdus (appli fermée de force, téléphone redémarré) : ils seront refaits.
+    /// Attend qu'il y ait de la place (pas plus de 8 éléments confiés à iOS à la fois : place sur le téléphone).
+    private func roomForMore(t0: Date, budget: TimeInterval) async -> Bool {
+        while store.pending().count >= BackupEngine.maxInFlight {
+            if stopRequested || Date().timeIntervalSince(t0) > budget { return false }
+            phase = "uploading"
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        return !stopRequested && Date().timeIntervalSince(t0) <= budget && networkOk()
+    }
+
+    private func backupSafely(_ asset: PHAsset) async -> Bool {
+        if store.pending()[asset.localIdentifier] != nil { return true }
+        phase = "uploading"
+        do {
+            try await backup(asset)
+            return true
+        } catch let e as HttpError {
+            locked { failed += 1 }
+            store.lastError = e.message
+            if [401, 403, 413].contains(e.status) { stop() }
+            return false
+        } catch {
+            if stopRequested { return true }
+            locked { failed += 1 }
+            store.lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Demande au site, pour tout le lot à la fois, ce qui est déjà en ligne. Renvoie ce qu'il reste à envoyer.
+    private func precheck(_ batch: [PHAsset]) async throws -> [PHAsset] {
+        var items: [[String: Any]] = []
+        var owners: [Int] = []
+        var unknown = Set<Int>()
+        for (k, a) in batch.enumerated() {
+            let date = localIso(a.creationDate ?? Date())
+            for r in originals(a) {
+                let size = knownSize(r)
+                if size < 0 { unknown.insert(k); continue }
+                items.append(["name": r.originalFilename, "size": size, "date": date])
+                owners.append(k)
+            }
+        }
+        guard !items.isEmpty else { return batch }
+        let resp = try await postJson("/api/upload", ["items": items])
+        guard let out = resp["items"] as? [[String: Any]], out.count == items.count else { return batch }
+        var missing = unknown
+        for (j, r) in out.enumerated() where (r["exists"] as? Bool) != true { missing.insert(owners[j]) }
+        var left: [PHAsset] = []
+        for (k, a) in batch.enumerated() {
+            if missing.contains(k) { left.append(a); continue }
+            store.markDone(a.localIdentifier, base: "")
+            let sz = originals(a).reduce(Int64(0)) { $0 + max(0, knownSize($1)) }
+            locked {
+                doneCount += 1
+                skipped += 1
+                if remainingBytes > 0 { remainingBytes = max(0, remainingBytes - sz) }
+            }
+        }
+        return left
+    }
+
+    /// Envois perdus (appli fermée de force, téléphone redémarré) : les morceaux encore sur le téléphone repartent,
+    /// le reste sera refait.
     private func reconcilePending() async {
         var live = Set<String>()
         for s in [wifiSession, anySession] {
-            for t in await s.allTasks { if let d = t.taskDescription { live.insert(String(d.split(separator: "|").first ?? "")) } }
+            for t in await s.allTasks {
+                if let d = t.taskDescription {
+                    let parts = d.split(separator: "|")
+                    if parts.count > 1 { live.insert(String(parts[1])) }
+                }
+            }
         }
-        var p = store.pending()
-        for k in p.keys where !live.contains(k) { p.removeValue(forKey: k) }
-        store.setPending(p)
+        var resubmit: [(String, [String: Any])] = []
+        var dropped: [[String: Any]] = []
+        store.updatePending { p in
+            for (assetId, entry) in p where !live.contains(assetId) {
+                let mp = entry["mp"] as? [String: [String: Any]] ?? [:]
+                let open = mp.filter { ($0.value["completed"] as? Bool) != true }
+                let remaining = entry["remaining"] as? Int ?? 0
+                // fichiers ordinaires perdus, ou rien à reprendre : on recommencera
+                if open.isEmpty || remaining > open.count {
+                    p.removeValue(forKey: assetId)
+                    dropped.append(contentsOf: Array(mp.values))
+                    continue
+                }
+                resubmit.append((assetId, entry))
+            }
+        }
+        for f in dropped { removeParts(f) }
+        for (assetId, entry) in resubmit {
+            let mp = entry["mp"] as? [String: [String: Any]] ?? [:]
+            for (b, f) in mp where (f["completed"] as? Bool) != true {
+                do {
+                    try await resumeMultipart(assetId: assetId, b: b, file: f)
+                } catch {
+                    store.updatePending { $0.removeValue(forKey: assetId) }
+                    removeParts(f)
+                }
+            }
+        }
+    }
+
+    private func removeParts(_ f: [String: Any]) {
+        for path in (f["files"] as? [String: String] ?? [:]).values { try? FileManager.default.removeItem(atPath: path) }
     }
 
     struct FileToSend {
@@ -316,32 +477,24 @@ final class BackupEngine: NSObject {
     }
 
     private func backup(_ asset: PHAsset) async throws {
-        let res = PHAssetResource.assetResources(for: asset)
-        var picks: [PHAssetResource] = []
-        if asset.mediaType == .video {
-            if let v = res.first(where: { $0.type == .video }) ?? res.first(where: { $0.type == .fullSizeVideo }) { picks.append(v) }
-        } else {
-            if let p = res.first(where: { $0.type == .photo }) ?? res.first(where: { $0.type == .fullSizePhoto }) { picks.append(p) }
-            // RAW + JPEG : le second fichier aussi
-            if let alt = res.first(where: { $0.type == .alternatePhoto }) { picks.append(alt) }
-            // Live Photo : la vidéo (même nom, .MOV) est réunie à la photo par le site
-            if let v = res.first(where: { $0.type == .pairedVideo }) { picks.append(v) }
-        }
+        let picks = originals(asset)
         guard !picks.isEmpty else { throw HttpError(status: 0, message: "Aucun original trouvé") }
-        current = picks[0].originalFilename
-        fileProgress = 0
+        let label = picks[0].originalFilename
+        setActive(label, 0)
+        defer { setActive(label, nil) }
 
         // 1. extraction des originaux
         var files: [FileToSend] = []
+        var handedOver = false
         defer {
             // en cas d'erreur, ne pas laisser de copies sur le téléphone
-            if store.pending()[asset.localIdentifier] == nil { for f in files { try? FileManager.default.removeItem(at: f.url) } }
+            if !handedOver { for f in files { try? FileManager.default.removeItem(at: f.url) } }
         }
         for r in picks {
             let url = store.uploadDir.appendingPathComponent(UUID().uuidString + "-" + safe(r.originalFilename))
             let opts = PHAssetResourceRequestOptions()
             opts.isNetworkAccessAllowed = true // original gardé sur iCloud : il est téléchargé
-            opts.progressHandler = { p in self.fileProgress = p * 0.3 }
+            opts.progressHandler = { p in self.setActive(label, p) }
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
                 PHAssetResourceManager.default().writeData(for: r, toFile: url, options: opts) { err in
                     if let err = err { c.resume(throwing: err) } else { c.resume() }
@@ -369,7 +522,11 @@ final class BackupEngine: NSObject {
         }
 
         // 3. liens d'envoi (le serveur répond « exists » pour ce qui est déjà dans Photo +)
-        let body: [String: Any] = ["items": files.map { ["name": $0.name, "size": $0.size, "date": date] }]
+        let body: [String: Any] = ["items": files.map { f -> [String: Any] in
+            var o: [String: Any] = ["name": f.name, "size": f.size, "date": date]
+            if f.size >= BackupEngine.multipartMin { o["multipart"] = true; o["type"] = f.type }
+            return o
+        }]
         let resp = try await postJson("/api/upload", body)
         guard let items = resp["items"] as? [[String: Any]], items.count == files.count else { throw HttpError(status: 0, message: "Réponse inattendue du site") }
         if let e = items.first(where: { $0["error"] != nil })?["error"] as? String { throw HttpError(status: 400, message: e) }
@@ -380,7 +537,7 @@ final class BackupEngine: NSObject {
             thumbs = await derivatives(asset)
         }
 
-        var toSend: [(FileToSend, String, String)] = []
+        var toSend: [(FileToSend, [String: Any], String)] = []
         var firstBase = ""
         for (i, f) in files.enumerated() {
             let r = items[i]
@@ -408,30 +565,175 @@ final class BackupEngine: NSObject {
                 let d = try JSONSerialization.data(withJSONObject: meta)
                 try await put(mu, data: d, type: "application/json")
             }
-            guard let o = r["o"] as? String else { throw HttpError(status: 0, message: "Lien d'envoi manquant") }
-            toSend.append((f, o, b))
+            toSend.append((f, r, b))
         }
 
         if toSend.isEmpty {
-            skipped += 1
             store.markDone(asset.localIdentifier, base: firstBase)
-            doneCount += 1
+            let sz = files.reduce(Int64(0)) { $0 + $1.size }
+            locked {
+                skipped += 1
+                doneCount += 1
+                if remainingBytes > 0 { remainingBytes = max(0, remainingBytes - sz) }
+            }
             return
         }
 
         // 5. originaux : session d'envoi d'iOS qui continue en arrière-plan
-        var p = store.pending()
-        p[asset.localIdentifier] = ["base": firstBase, "remaining": toSend.count, "bytes": toSend.reduce(0) { $0 + $1.0.size }]
-        store.setPending(p)
+        let assetId = asset.localIdentifier
         let session = store.wifiOnly ? wifiSession : anySession
-        for (f, o, b) in toSend {
-            guard let u = URL(string: o) else { continue }
-            var req = URLRequest(url: u)
+        var mpFiles: [String: [String: Any]] = [:]
+        var tasks: [URLSessionUploadTask] = []
+        for (f, r, b) in toSend {
+            if let uploadId = r["uploadId"] as? String, let partSize = (r["partSize"] as? NSNumber)?.int64Value {
+                // gros fichier : coupé en morceaux sur le téléphone, chaque morceau part seul
+                let parts = try split(f.url, partSize: partSize)
+                try? FileManager.default.removeItem(at: f.url)
+                var paths: [String: String] = [:]
+                for (n, u) in parts.enumerated() { paths[String(n + 1)] = u.path }
+                mpFiles[b] = ["name": f.name, "uploadId": uploadId, "count": parts.count, "files": paths, "etags": [String: String]()]
+                let urls = try await signParts(b: b, name: f.name, uploadId: uploadId, parts: Array(1...max(1, parts.count)))
+                for (n, u) in parts.enumerated() {
+                    guard let s = urls[String(n + 1)], let su = URL(string: s) else { throw HttpError(status: 0, message: "Lien de morceau manquant") }
+                    var req = URLRequest(url: su)
+                    req.httpMethod = "PUT"
+                    let task = session.uploadTask(with: req, fromFile: u)
+                    task.taskDescription = "mp|\(assetId)|\(b)|\(n + 1)"
+                    tasks.append(task)
+                }
+            } else {
+                guard let o = r["o"] as? String, let u = URL(string: o) else { throw HttpError(status: 0, message: "Lien d'envoi manquant") }
+                var req = URLRequest(url: u)
+                req.httpMethod = "PUT"
+                req.setValue(f.type, forHTTPHeaderField: "Content-Type")
+                let task = session.uploadTask(with: req, fromFile: f.url)
+                task.taskDescription = "f|\(assetId)|\(b)|\(f.url.path)"
+                tasks.append(task)
+            }
+        }
+        let count = toSend.count
+        let mpCopy = mpFiles
+        store.updatePending { p in
+            var e: [String: Any] = ["base": firstBase, "remaining": count]
+            if !mpCopy.isEmpty { e["mp"] = mpCopy }
+            p[assetId] = e
+        }
+        handedOver = true
+        for t in tasks { t.resume() }
+    }
+
+    /// Découpe un fichier en morceaux (fichiers séparés : une session d'arrière-plan n'envoie que des fichiers entiers).
+    private func split(_ url: URL, partSize: Int64) throws -> [URL] {
+        let h = try FileHandle(forReadingFrom: url)
+        defer { try? h.close() }
+        var out: [URL] = []
+        var n = 0
+        while true {
+            guard let chunk = try h.read(upToCount: Int(partSize)), !chunk.isEmpty else { break }
+            n += 1
+            let u = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".part\(n)")
+            try chunk.write(to: u)
+            out.append(u)
+        }
+        return out
+    }
+
+    private func signParts(b: String, name: String, uploadId: String, parts: [Int]) async throws -> [String: String] {
+        var out: [String: String] = [:]
+        var i = 0
+        while i < parts.count {
+            let group = Array(parts[i..<min(parts.count, i + 200)])
+            let r = try await postJson("/api/multipart", ["action": "sign", "b": b, "name": name, "uploadId": uploadId, "parts": group])
+            for (k, v) in r["urls"] as? [String: Any] ?? [:] { if let s = v as? String { out[k] = s } }
+            i += group.count
+        }
+        return out
+    }
+
+    /// Reprise d'un gros fichier : renvoie seulement les morceaux que le stockage n'a pas reçus.
+    private func resumeMultipart(assetId: String, b: String, file f: [String: Any]) async throws {
+        guard let name = f["name"] as? String, let uploadId = f["uploadId"] as? String, let count = f["count"] as? Int, count > 0 else {
+            throw HttpError(status: 0, message: "Envoi illisible")
+        }
+        var etags = f["etags"] as? [String: String] ?? [:]
+        let r = try await postJson("/api/multipart", ["action": "list", "b": b, "name": name, "uploadId": uploadId])
+        for q in r["parts"] as? [[String: Any]] ?? [] {
+            if let n = q["n"] as? Int, let e = q["etag"] as? String { etags[String(n)] = e }
+        }
+        let files = f["files"] as? [String: String] ?? [:]
+        let missing = (1...count).filter { etags[String($0)] == nil }
+        let known = etags
+        store.updatePending { p in
+            guard var e = p[assetId], var mp = e["mp"] as? [String: [String: Any]], var one = mp[b] else { return }
+            one["etags"] = known
+            mp[b] = one
+            e["mp"] = mp
+            p[assetId] = e
+        }
+        if missing.isEmpty {
+            try await completeMultipart(assetId: assetId, b: b)
+            return
+        }
+        for n in missing {
+            guard let path = files[String(n)], FileManager.default.fileExists(atPath: path) else {
+                throw HttpError(status: 0, message: "Morceau \(n) perdu")
+            }
+        }
+        let urls = try await signParts(b: b, name: name, uploadId: uploadId, parts: missing)
+        let session = store.wifiOnly ? wifiSession : anySession
+        for n in missing {
+            guard let s = urls[String(n)], let su = URL(string: s), let path = files[String(n)] else { continue }
+            var req = URLRequest(url: su)
             req.httpMethod = "PUT"
-            req.setValue(f.type, forHTTPHeaderField: "Content-Type")
-            let task = session.uploadTask(with: req, fromFile: f.url)
-            task.taskDescription = "\(asset.localIdentifier)|\(b)|\(f.url.path)"
+            let task = session.uploadTask(with: req, fromFile: URL(fileURLWithPath: path))
+            task.taskDescription = "mp|\(assetId)|\(b)|\(n)"
             task.resume()
+        }
+    }
+
+    /// Tous les morceaux sont reçus : le stockage les assemble en un seul fichier, identique à l'original.
+    private func completeMultipart(assetId: String, b: String) async throws {
+        guard let f = (store.pending()[assetId]?["mp"] as? [String: [String: Any]])?[b],
+              let name = f["name"] as? String, let uploadId = f["uploadId"] as? String else { return }
+        let etags = f["etags"] as? [String: String] ?? [:]
+        let parts: [[String: Any]] = etags.compactMap { k, v in Int(k).map { ["n": $0, "etag": v] } }
+        _ = try await postJson("/api/multipart", ["action": "complete", "b": b, "name": name, "uploadId": uploadId, "parts": parts])
+        removeParts(f)
+        fileFinished(assetId: assetId, base: b, ok: true, error: nil, markMp: b)
+    }
+
+    /// Un fichier de l'élément est arrivé (ou a échoué) : quand tous sont là, l'élément est coché.
+    private func fileFinished(assetId: String, base: String, ok: Bool, error: String?, markMp: String? = nil) {
+        var dropped: [[String: Any]] = []
+        let finished: String? = store.updatePending { p in
+            guard var entry = p[assetId] else { return nil }
+            if !ok {
+                if let mp = entry["mp"] as? [String: [String: Any]] { dropped = Array(mp.values) }
+                p.removeValue(forKey: assetId)
+                return nil
+            }
+            if let b = markMp, var mp = entry["mp"] as? [String: [String: Any]], var one = mp[b] {
+                one["completed"] = true
+                mp[b] = one
+                entry["mp"] = mp
+            }
+            let remaining = (entry["remaining"] as? Int ?? 1) - 1
+            if remaining <= 0 {
+                p.removeValue(forKey: assetId)
+                return entry["base"] as? String ?? base
+            }
+            entry["remaining"] = remaining
+            p[assetId] = entry
+            return nil
+        }
+        for f in dropped { removeParts(f) }
+        if let b = finished {
+            store.markDone(assetId, base: b)
+            locked { doneCount += 1; sent += 1 }
+        }
+        if !ok {
+            locked { failed += 1 }
+            store.lastError = error ?? "Envoi refusé par le stockage"
         }
     }
 
@@ -565,44 +867,62 @@ final class BackupEngine: NSObject {
 
 extension BackupEngine: URLSessionDataDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        if totalBytesExpectedToSend > 0 { fileProgress = 0.3 + 0.7 * Double(totalBytesSent) / Double(totalBytesExpectedToSend) }
+        addBytes(bytesSent)
+        locked { taskProgress[task.taskIdentifier] = totalBytesSent }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let d = task.taskDescription else { return }
-        let parts = d.split(separator: "|", maxSplits: 2).map(String.init)
-        guard parts.count == 3 else { return }
-        let (assetId, base, path) = (parts[0], parts[1], parts[2])
-        try? FileManager.default.removeItem(atPath: path)
-        let code = (task.response as? HTTPURLResponse)?.statusCode ?? 0
-        var p = store.pending()
-        guard var entry = p[assetId] else { return }
-        if error == nil && code >= 200 && code < 300 {
-            bytes += task.countOfBytesSent
-            let remaining = (entry["remaining"] as? Int ?? 1) - 1
-            if remaining <= 0 {
-                p.removeValue(forKey: assetId)
-                store.markDone(assetId, base: entry["base"] as? String ?? base)
-                doneCount += 1
-                sent += 1
-            } else {
-                entry["remaining"] = remaining
-                p[assetId] = entry
-            }
-        } else {
-            // sera refait à la prochaine passe
-            p.removeValue(forKey: assetId)
-            failed += 1
-            store.lastError = error?.localizedDescription ?? "Envoi refusé par le stockage (\(code))"
+        let parts = d.split(separator: "|", maxSplits: 3).map(String.init)
+        guard parts.count == 4 else { return }
+        let (kind, assetId, b, extra) = (parts[0], parts[1], parts[2], parts[3])
+        let http = task.response as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
+        let ok = error == nil && code >= 200 && code < 300
+        let sentHere = locked { taskProgress.removeValue(forKey: task.taskIdentifier) } ?? 0
+        if !ok && sentHere > 0 { locked { bytes = max(0, bytes - sentHere) } }
+
+        if kind == "f" {
+            try? FileManager.default.removeItem(atPath: extra)
+            fileFinished(assetId: assetId, base: b, ok: ok, error: error?.localizedDescription ?? "Envoi refusé par le stockage (\(code))")
+            return
         }
-        store.setPending(p)
+        // morceau d'un gros fichier
+        guard ok, let etag = http?.value(forHTTPHeaderField: "ETag"), !etag.isEmpty else {
+            // le morceau reste sur le téléphone : il repartira à la prochaine passe
+            locked { failed += 1 }
+            store.lastError = error?.localizedDescription ?? "Morceau refusé par le stockage (\(code))"
+            return
+        }
+        var donePart: String?
+        let allIn: Bool = store.updatePending { p in
+            guard var e = p[assetId], var mp = e["mp"] as? [String: [String: Any]], var one = mp[b] else { return false }
+            var etags = one["etags"] as? [String: String] ?? [:]
+            etags[extra] = etag
+            one["etags"] = etags
+            donePart = (one["files"] as? [String: String])?[extra]
+            mp[b] = one
+            e["mp"] = mp
+            p[assetId] = e
+            return etags.count >= (one["count"] as? Int ?? Int.max)
+        }
+        if let path = donePart { try? FileManager.default.removeItem(atPath: path) }
+        if allIn {
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do { try await self.completeMultipart(assetId: assetId, b: b) } catch {
+                    // sera retenté à la prochaine passe (les morceaux sont déjà chez le stockage)
+                    self.store.lastError = error.localizedDescription
+                }
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + 25)
+        }
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         guard let id = session.configuration.identifier else { return }
-        lock.lock()
-        let done = bgCompletion.removeValue(forKey: id)
-        lock.unlock()
+        let done = locked { bgCompletion.removeValue(forKey: id) }
         DispatchQueue.main.async { done?() }
     }
 }

@@ -99,6 +99,7 @@
   const PHASES = {
     idle: ['En attente', ''],
     scanning: ['Analyse de la pellicule…', 'run'],
+    checking: ['Vérification…', 'run'],
     uploading: ['Envoi en cours', 'run'],
     'waiting-wifi': ['En attente du Wi-Fi', 'wait'],
     offline: ['Pas de réseau', 'wait'],
@@ -114,6 +115,26 @@
     return `${Math.round(b / 1e3)} Ko`;
   }
 
+  // vitesse moyenne sur les 20 dernières secondes
+  let samples = [];
+  function speedOf(s) {
+    const now = Date.now();
+    if (samples.length && (s.startedAt !== samples[0].run || s.bytes < samples[samples.length - 1].b)) samples = [];
+    samples.push({ t: now, b: s.bytes || 0, d: s.done || 0, run: s.startedAt });
+    while (samples.length > 2 && now - samples[0].t > 20000) samples.shift();
+    const a = samples[0];
+    const dt = (now - a.t) / 1000;
+    if (dt < 3) return { bps: 0, ips: 0 };
+    return { bps: Math.max(0, (s.bytes - a.b) / dt), ips: Math.max(0, (s.done - a.d) / dt) };
+  }
+  function fmtDuration(sec) {
+    if (!isFinite(sec) || sec <= 0) return '–';
+    if (sec < 90) return '1 min';
+    if (sec < 3600) return `${Math.round(sec / 60)} min`;
+    if (sec < 48 * 3600) { const h = Math.floor(sec / 3600); const m = Math.round((sec % 3600) / 60); return m ? `${h} h ${String(m).padStart(2, '0')}` : `${h} h`; }
+    return `${Math.round(sec / 86400)} jours`;
+  }
+
   async function refresh() {
     let s;
     try { s = await PB.status(); } catch { return; }
@@ -125,26 +146,51 @@
     pill.textContent = label;
     pill.className = `pill ${cls}`;
     const pct = s.total ? Math.floor((100 * s.done) / s.total) : 0;
-    $('#ring').style.setProperty('--p', s.total ? pct : 0);
     $('#ring').style.background = `conic-gradient(var(--ok) ${pct}%, var(--fill) 0)`;
     $('#pct').textContent = s.total ? `${pct} %` : '–';
     $('#doneN').textContent = fmt(s.done);
     $('#totalN').textContent = fmt(s.total);
     const bits = [];
     if (s.pending) bits.push(`${fmt(s.pending)} à envoyer`);
-    if (s.sent) bits.push(`${fmt(s.sent)} envoyé${s.sent > 1 ? 's' : ''} (${fmtSize(s.bytes)})`);
+    if (s.sent) bits.push(`${fmt(s.sent)} envoyé${s.sent > 1 ? 's' : ''}`);
     if (s.skipped) bits.push(`${fmt(s.skipped)} déjà en ligne`);
+    if (s.inFlight) bits.push(`${fmt(s.inFlight)} en cours d’envoi`);
     $('#pendingTxt').textContent = bits.join(' · ');
-    $('#currentBox').hidden = !s.current;
-    $('#currentName').textContent = s.current ? `Envoi de ${s.current}` : '';
-    $('#fileBar').style.width = `${Math.round((s.fileProgress || 0) * 100)}%`;
+
+    // vitesse, temps restant, volume
+    const sp = s.running ? speedOf(s) : { bps: 0, ips: 0 };
+    $('#stats').hidden = !s.running || !s.pending;
+    $('#speed').textContent = sp.bps > 0 ? `${(sp.bps / 1e6).toFixed(1).replace('.', ',')} Mo/s` : '–';
+    const left = s.remainingBytes > 0 ? s.remainingBytes : 0;
+    $('#leftSize').textContent = left ? fmtSize(left) : `${fmt(s.pending)}`;
+    const eta = left && sp.bps > 0 ? left / sp.bps : sp.ips > 0 ? s.pending / sp.ips : 0;
+    $('#eta').textContent = fmtDuration(eta);
+
+    // fichiers en cours (plusieurs à la fois)
+    const act = (s.active && s.active.length ? s.active : s.current ? [{ name: s.current, progress: s.fileProgress }] : []).slice(0, 4);
+    const box = $('#activeList');
+    box.innerHTML = '';
+    for (const a of act) {
+      const d = document.createElement('div');
+      d.className = 'current';
+      d.innerHTML = '<div class="current-name"></div><div class="bar"><i></i></div>';
+      d.querySelector('.current-name').textContent = a.name;
+      d.querySelector('i').style.width = `${Math.round((a.progress || 0) * 100)}%`;
+      box.appendChild(d);
+    }
+
+    $('#fastCard').hidden = !(s.pending > 30);
     $('#lastError').hidden = !s.lastError;
     $('#lastError').textContent = s.lastError ? `Dernière erreur : ${s.lastError}` : '';
     $('#startBtn').hidden = !!s.running;
     $('#stopBtn').hidden = !s.running;
     $('#lastRun').textContent = s.lastRun ? `Dernière vérification : ${new Date(s.lastRun).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}` : '';
+    // écran allumé seulement pendant l'import
+    const awake = localStorage.getItem('pp.keepAwake') === '1' && !!s.running && s.pending > 0;
+    if (awake !== lastAwake) { lastAwake = awake; PB.keepAwake({ on: awake }).catch(() => {}); }
     if (s.permission === 'prompt' || s.permission === 'denied') route();
   }
+  let lastAwake = null;
   function startPolling() {
     stopPolling();
     refresh();
@@ -172,6 +218,9 @@
     const { key } = await PB.getKey();
     location.href = `${cfg.server}/#k=${encodeURIComponent(key)}`;
   };
+  $('#keepAwake').checked = localStorage.getItem('pp.keepAwake') !== '0';
+  if (localStorage.getItem('pp.keepAwake') == null) localStorage.setItem('pp.keepAwake', '1');
+  $('#keepAwake').addEventListener('change', (e) => { localStorage.setItem('pp.keepAwake', e.target.checked ? '1' : '0'); lastAwake = null; refresh(); });
   for (const id of ['auto', 'wifiOnly', 'videos', 'cameraOnly']) {
     $(`#${id}`).addEventListener('change', (e) => save({ [id]: e.target.checked }));
   }
