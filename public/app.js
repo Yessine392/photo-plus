@@ -2,6 +2,7 @@ import { analyze, derivatives, videoFrame, isVideoName, ext, localIso, motionVid
 import { createViewer } from './viewer.js';
 import * as lock from './lock.js';
 import { createAnalyzer, hamming } from './analyze.js';
+import { computeGroups, isTimeKind } from './groups.js';
 import { BIG, uploadResumable, pending as pendingUploads, forgetAll as forgetUploads } from './resumable.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -612,6 +613,8 @@ function renderSub() {
     renderDups(el);
   } else if (sub.clean) {
     renderClean(el);
+  } else if (sub.groupList) {
+    renderGroupList(el, sub);
   } else if (sub.people) {
     const people = personsList();
     setTitle('Personnes', plural(people.length, 'personne'));
@@ -633,9 +636,15 @@ function renderSub() {
     if (sub.album && isAdmin()) head.insertAdjacentHTML('beforeend', '<button class="chip primary" data-act="family">Partager en famille</button><button class="chip" data-act="rename">Renommer</button><button class="chip" data-act="delalbum" style="color:var(--danger)">Supprimer l’album</button>');
     if (sub.offlineId) head.insertAdjacentHTML('beforeend', `<button class="chip${offlineOn(sub.offlineId) ? ' primary' : ''}" data-act="offline">${offlineOn(sub.offlineId) ? '✓ Hors ligne' : '⬇︎ Hors ligne'}</button>`);
     if (sub.person && isAdmin()) head.insertAdjacentHTML('beforeend', `<button class="chip primary" data-act="pname">${sub.person.name ? 'Renommer' : 'Donner un prénom'}</button><button class="chip" data-act="pforget" style="color:var(--danger)">Oublier ce visage</button>`);
+    if (sub.group) {
+      head.insertAdjacentHTML('beforeend', groupChips(sub));
+      // titre en entier (la barre du haut le coupe vite sur téléphone)
+      el.insertAdjacentHTML('beforeend', `<div class="ghead"><h2>${esc(sub.title)}</h2><p>${esc(sub.sub ? sub.sub(list) : '')} · ${esc(plural(list.length, 'élément'))}</p></div>`);
+    }
     el.appendChild(head);
     head.addEventListener('click', async (e) => {
       const act = e.target.closest('[data-act]')?.dataset.act;
+      if (sub.group && ['galbum', 'grename', 'gautoname', 'gunmerge', 'ghide'].includes(act)) { groupAction(act, sub).catch((err) => toast(err.message)); return; }
       if (act === 'slideshow') openViewer(imgs, 0, { slideshow: true });
       if (act === 'family') shareAlbumFamily(sub.album);
       if (act === 'film') openFilm(imgs, sub.title);
@@ -869,30 +878,10 @@ function memories() {
       break;
     }
   }
-  // Voyages : jours passés loin du lieu le plus fréquent
-  const home = topPlaces(items, 1)[0];
-  const days = new Map();
-  for (const it of items) {
-    const p = placeOf(it);
-    const n = placeName(p);
-    if (!n || n === home) continue;
-    const k = it.d.toDateString();
-    if (!days.has(k)) days.set(k, { d: new Date(it.d.getFullYear(), it.d.getMonth(), it.d.getDate()), list: [], country: p.p });
-    days.get(k).list.push(it);
+  // Voyages (classement automatique, public/groups.js)
+  for (const g of groupsAll().groups.filter((x) => x.kind === 'trip' && !x.hidden).slice(0, 12)) {
+    out.push({ id: `g:${g.id}`, gid: g.id, title: g.title, sub: g.dates, list: g.items });
   }
-  const sorted = [...days.values()].sort((a, b) => a.d - b.d);
-  const trips = [];
-  for (const day of sorted) {
-    const last = trips[trips.length - 1];
-    if (last && (day.d - last.end) <= 2 * 86400000 && last.country === day.country) { last.end = day.d; last.list.push(...day.list); }
-    else trips.push({ start: day.d, end: day.d, country: day.country, list: [...day.list] });
-  }
-  trips.filter((t) => t.list.length >= 6).reverse().slice(0, 12).forEach((t, i) => {
-    const places = topPlaces(t.list, 2).join(' et ');
-    const sameMonth = t.start.getMonth() === t.end.getMonth() && t.start.getFullYear() === t.end.getFullYear();
-    const sub = sameMonth ? cap(F.month.format(t.start)) : `${cap(F.monthShort.format(t.start))} – ${F.monthShort.format(t.end)}`;
-    out.push({ id: 'trip' + i, title: places || t.country, sub, list: t.list.sort(byDateDesc) });
-  });
   // Meilleurs moments de chaque année
   const years = [...new Set(items.map((it) => it.d.getFullYear()))].sort((a, b) => b - a);
   for (const y of years.slice(0, 6)) {
@@ -922,6 +911,7 @@ function renderForYou() {
     if (id === 'recent') return pushSub({ title: 'Récemment', back: 'Pour toi', grid: true, items: () => S.items.filter((it) => it.d && Date.now() - it.d < 30 * 86400000) });
     if (id === 'added') return pushSub({ title: 'Ajoutés récemment', back: 'Pour toi', grid: true, items: () => [...S.items].sort((a, b) => (a.u < b.u ? 1 : -1)).slice(0, 500) });
     const m = (S._mem || []).find((x) => x.id === id);
+    if (m && m.gid) return openGroup(m.gid, 'Pour toi');
     if (m) pushSub({ title: m.title, back: 'Pour toi', grid: true, sub: () => m.sub, items: () => m.list });
   };
 }
@@ -985,11 +975,15 @@ function renderAlbums() {
   html += albumCard('__recent', 'Ajoutés récemment', recentAdded.slice(0, 500), 'clock');
   html += S.lib.albums.map((a) => albumCard(a.id, a.name, albumItems(a))).join('');
   html += '</div>';
+  html += groupsSectionHtml();
   const people = personsList();
   if (people.length) {
     html += `<div class="section-title"><h2>Personnes</h2>${people.length > 8 ? '<button data-album="__people">Tout voir</button>' : ''}</div><div class="rail people">${people.slice(0, 12).map(personHtml).join('')}</div>`;
   }
   html += `<div class="section-title"><h2>Lieux</h2></div><div style="padding:0 16px"><button class="card wide" data-album="__map" style="aspect-ratio:21/9">${mosaicHtml(geo)}<div class="shade"></div><div class="cap"><b>Carte</b><span>${plural(geo.length, 'élément localisé', 'éléments localisés')}${topPlaces(geo, 3).length ? ' · ' + topPlaces(geo, 3).join(', ') : ''}</span></div></button></div>`;
+  const G = groupsAll();
+  if (G.places.length) html += `${G.places.length > 1 ? `<div class="section-title" style="margin-top:14px"><span></span><button data-album="__glist:place">Toutes les villes (${G.places.length.toLocaleString('fr-FR')})</button></div>` : ''}<div class="rail">${G.places.slice(0, 10).map((g) => groupCard(g)).join('')}</div>`;
+  if (G.seasons.length) html += `<div class="section-title"><h2>Saisons</h2>${G.seasons.length > 1 ? `<button data-album="__glist:season">Tout voir (${G.seasons.length})</button>` : ''}</div><div class="rail">${G.seasons.slice(0, 8).map((g) => groupCard(g)).join('')}</div>`;
   if (isAdmin()) {
     const nd = dupGroups().reduce((n, g) => n + g.length - 1, 0);
     html += `<div class="section-title"><h2>Utilitaires</h2></div><div class="list">
@@ -1013,9 +1007,12 @@ function renderAlbums() {
       if (name) { await mutateLib((l) => l.albums.unshift({ id: 'a' + Date.now().toString(36), name, items: [], created: new Date().toISOString() })); renderAlbums(); }
       return;
     }
-    const a = e.target.closest('[data-album]')?.dataset.album;
+    const hit = e.target.closest('[data-album],[data-card]');
+    const a = hit && (hit.dataset.album || hit.dataset.card);
     if (!a) return;
-    if (a === '__fav') openFavorites();
+    if (a.startsWith('__g:')) openGroup(a.slice(4), 'Albums');
+    else if (a.startsWith('__glist:')) openGroupList(a.slice(8));
+    else if (a === '__fav') openFavorites();
     else if (a === '__recent') pushSub({ title: 'Ajoutés récemment', back: 'Albums', grid: true, items: () => [...S.items].sort((x, y) => (x.u < y.u ? 1 : -1)).slice(0, 500) });
     else if (a === '__map') openMapView();
     else if (a === '__trash') openTrash();
@@ -1028,6 +1025,203 @@ function renderAlbums() {
     else if (a.startsWith('__smart:')) openSmart(a.slice(8));
     else openAlbum(a);
   };
+}
+
+// ---------------------------------------------------------------------------------------
+// Classement automatique : voyages, sorties, évènements, lieux, saisons (public/groups.js).
+// Les groupes sont recalculés sur l'appareil ; seules les retouches (nom, fusion, masqué,
+// photos retirées) sont enregistrées dans state/library.json → groups. Aucun original n'est touché.
+// ---------------------------------------------------------------------------------------
+let groupsCache = null;
+function groupsAll() {
+  const ai = AI.A.loaded ? `${Object.keys(AI.A.ai.t).length}:${AI.A.people.persons.map((p) => p.name || '').join(',')}` : '';
+  const key = `${S._stv}|${S.items.length}|${Object.keys(S.places).length}|${S.libEtag}|${ai}`;
+  if (groupsCache && groupsCache.key === key) return groupsCache.v;
+  const v = computeGroups(S.items, {
+    placeOf,
+    tagsOf: (b) => { const t = AI.A.loaded && AI.A.ai.t[b]; return t ? String(t).split(',').map(Number) : null; },
+    peopleOf: (b) => (AI.A.loaded ? (AI.A.people.f[b] || []).map((f) => f[0]).filter(Boolean) : []),
+    personName: (id) => (personById(id) || {}).name || '',
+    edits: Array.isArray(S.lib.groups) ? S.lib.groups : [],
+  });
+  v.byId = new Map([...v.groups, ...v.places, ...v.seasons].map((g) => [g.id, g]));
+  v.titlesOf = new Map();
+  const KW = { trip: 'voyage voyages vacances', outing: 'sortie sorties', event: 'evenement evenements' };
+  for (const g of v.groups) for (const it of g.items) { if (!v.titlesOf.has(it.b)) v.titlesOf.set(it.b, []); v.titlesOf.get(it.b).push(g.title, KW[g.kind]); }
+  groupsCache = { key, v };
+  return v;
+}
+const groupById = (id) => groupsAll().byId.get(id) || null;
+const GROUP_LISTS = {
+  trip: { title: 'Voyages', one: 'voyage', pick: (G) => G.groups.filter((g) => g.kind === 'trip'), emptyText: 'Les voyages apparaissent dès que des photos ont été prises à plus de 60 km de chez toi pendant au moins deux jours (position GPS de l’appareil photo).' },
+  event: { title: 'Évènements', one: 'évènement', pick: (G) => G.groups.filter((g) => g.kind !== 'trip'), emptyText: 'Une soirée, un anniversaire ou une journée loin de chez toi avec beaucoup de photos devient un évènement.' },
+  place: { title: 'Lieux', one: 'lieu', pick: (G) => G.places, emptyText: 'Les villes où tu as pris au moins 15 photos apparaissent ici.' },
+  season: { title: 'Saisons', one: 'saison', pick: (G) => G.seasons, emptyText: '' },
+};
+function groupCard(g, extra = '') {
+  return cardHtml({ id: `__g:${g.id}`, title: g.title, sub: g.sub, list: g.items }).replace('class="card', `class="card${extra}`);
+}
+function groupsSectionHtml() {
+  const G = groupsAll();
+  const rail = (gs) => `<div class="rail">${gs.slice(0, 10).map((g) => groupCard(g)).join('')}</div>`;
+  const head = (title, kind, n) => `<div class="section-title"><h2>${title}</h2>${n > 1 ? `<button data-album="__glist:${kind}">Tout voir (${n.toLocaleString('fr-FR')})</button>` : ''}</div>`;
+  const trips = GROUP_LISTS.trip.pick(G).filter((g) => !g.hidden);
+  const evs = GROUP_LISTS.event.pick(G).filter((g) => !g.hidden);
+  let html = '';
+  if (trips.length) html += head('Voyages', 'trip', trips.length) + rail(trips);
+  if (evs.length) html += head('Évènements et sorties', 'event', evs.length) + rail(evs);
+  if (!trips.length && !evs.length && S.items.length && isAdmin()) {
+    html += `<div class="section-title"><h2>Voyages et évènements</h2></div><p class="muted" style="margin:0 16px">${esc(GROUP_LISTS.trip.emptyText)}</p>`;
+  }
+  return html;
+}
+function openGroupList(kind, back = 'Albums') {
+  const L = GROUP_LISTS[kind];
+  if (L) pushSub({ title: L.title, back, groupList: kind, pick: new Set(), items: () => [] });
+}
+function openGroup(id, back) {
+  const g = groupById(id);
+  if (!g) return toast('Ce groupe n’existe plus.');
+  const sub = {
+    gid: id, title: g.title, back, grid: true, group: true,
+    sub: () => { const x = groupById(sub.gid); return x ? x.sub : ''; },
+    items: () => { const x = groupById(sub.gid); return x ? x.items : []; },
+  };
+  pushSub(sub);
+}
+/** Crée ou met à jour la retouche d'un groupe. Renvoie l'identifiant (nouveau si c'était un groupe automatique). */
+async function editGroup(g, fn) {
+  let id = g.rec ? g.rec.id : null;
+  await mutateLib((l) => {
+    l.groups = Array.isArray(l.groups) ? l.groups : [];
+    let r = id && l.groups.find((x) => x.id === id);
+    if (!r) { id = 'g' + Date.now().toString(36); r = { id }; l.groups.push(r); }
+    if (!r.merge || g.from < r.from) r.from = g.from;
+    if (!r.merge || g.to > r.to) r.to = g.to;
+    fn(r);
+    if (!r.name && !r.hide && !r.merge && !(r.out && r.out.length)) l.groups = l.groups.filter((x) => x !== r);
+  });
+  groupsCache = null;
+  if (groupById(id)) return id;
+  // plus aucune retouche : le groupe a repris son identifiant automatique
+  const back = groupsAll().groups.find((x) => !x.rec && x.kind === g.kind && x.from <= g.to && x.to >= g.from);
+  return back ? back.id : id;
+}
+async function renameGroup(sub) {
+  const g = groupById(sub.gid);
+  if (!g) return;
+  const name = await prompt2('Renommer', g.title, 'Renommer');
+  if (name == null) return;
+  sub.gid = await editGroup(g, (r) => { if (name && name !== g.autoTitle) r.name = name; else delete r.name; });
+  sub.title = (groupById(sub.gid) || g).title;
+  renderSub();
+}
+async function mergeGroups(ids) {
+  const gs = ids.map(groupById).filter(Boolean).sort((a, b) => a.start - b.start);
+  if (gs.length < 2) return false;
+  const from = gs.reduce((m, g) => (g.from < m ? g.from : m), gs[0].from);
+  const to = gs.reduce((m, g) => (g.to > m ? g.to : m), gs[0].to);
+  const between = groupsAll().groups.filter((g) => !ids.includes(g.id) && g.from <= to && g.to >= from);
+  if (between.length && !await ask('Fusionner aussi ce qui est entre les deux ?', `${between.map((g) => `« ${g.title} »`).join(', ')} ${between.length > 1 ? 'sont' : 'est'} entre ces dates et ${between.length > 1 ? 'seront' : 'sera'} aussi réuni${between.length > 1 ? 's' : ''} dans le même groupe.`, 'Fusionner', false)) return false;
+  const name = await prompt2('Nom du groupe', gs.find((g) => g.renamed)?.title || [...new Set(gs.map((g) => g.title))].slice(0, 3).join(' et '), 'Fusionner');
+  if (name == null) return false;
+  const old = new Set([...gs, ...between].map((g) => g.rec && g.rec.id).filter(Boolean));
+  const out = [...new Set([...gs, ...between].flatMap((g) => (g.rec && g.rec.out) || []))];
+  await mutateLib((l) => {
+    l.groups = (Array.isArray(l.groups) ? l.groups : []).filter((r) => !old.has(r.id));
+    l.groups.push({ id: 'g' + Date.now().toString(36), from, to, merge: true, ...(name ? { name } : {}), ...(out.length ? { out } : {}) });
+  });
+  groupsCache = null;
+  toast(`${plural(gs.length + between.length, 'groupe fusionné', 'groupes fusionnés')}`);
+  return true;
+}
+async function saveGroupAsAlbum(g) {
+  const time = isTimeKind(g.kind) && !g.renamed ? ` · ${cap(F.month.format(g.start))}` : '';
+  const name = await prompt2('Enregistrer comme album', g.title + time, 'Créer l’album');
+  if (!name) return;
+  const id = 'a' + Date.now().toString(36);
+  await mutateLib((l) => l.albums.unshift({ id, name, items: withLive(g.items.map((it) => it.b)), created: new Date().toISOString() }));
+  toast(`Album « ${name} » créé`);
+}
+function renderGroupList(el, sub) {
+  const L = GROUP_LISTS[sub.groupList];
+  const all = L.pick(groupsAll());
+  const hiddenN = all.filter((g) => g.hidden).length;
+  const list = all.filter((g) => !!g.hidden === !!sub.showHidden);
+  const timed = sub.groupList === 'trip' || sub.groupList === 'event';
+  setTitle(sub.showHidden ? `${L.title} masqués` : L.title, plural(list.length, L.one));
+  let chips = '';
+  if (isAdmin() && timed && !sub.showHidden && list.length > 1) chips += sub.merging
+    ? `<button class="chip primary" data-act="domerge"${sub.pick.size < 2 ? ' disabled' : ''}>Fusionner${sub.pick.size ? ` (${sub.pick.size})` : ''}</button><button class="chip" data-act="merge">Annuler</button>`
+    : '<button class="chip" data-act="merge">Fusionner…</button>';
+  if (isAdmin() && timed && (hiddenN || sub.showHidden)) chips += `<button class="chip" data-act="showhidden">${sub.showHidden ? 'Voir les groupes affichés' : `Masqués (${hiddenN})`}</button>`;
+  let html = chips ? `<div class="chips" style="padding:12px 16px 0">${chips}</div>` : '';
+  if (sub.merging) html += '<p class="muted" style="margin:10px 16px 0">Touche les groupes à réunir en un seul (par exemple deux parties du même voyage).</p>';
+  if (!list.length) html += `<div class="empty"><h2>${sub.showHidden ? 'Aucun groupe masqué' : `Aucun ${L.one} pour l’instant`}</h2><p>${esc(sub.showHidden ? '' : L.emptyText)}</p></div>`;
+  else if (timed) {
+    let y = null;
+    for (const g of list) {
+      if (g.start.getFullYear() !== y) { if (y !== null) html += '</div>'; y = g.start.getFullYear(); html += `<div class="section-title"><h2>${y}</h2></div><div class="cards groups">`; }
+      html += groupCard(g, sub.pick.has(g.id) ? ' picked' : '');
+    }
+    html += '</div>';
+  } else html += `<div class="cards groups">${list.map((g) => groupCard(g)).join('')}</div>`;
+  el.innerHTML = html;
+  el.onclick = async (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'merge') { sub.merging = !sub.merging; sub.pick.clear(); return renderSub(); }
+    if (act === 'showhidden') { sub.showHidden = !sub.showHidden; return renderSub(); }
+    if (act === 'domerge') {
+      try { if (await mergeGroups([...sub.pick])) { sub.merging = false; sub.pick.clear(); } } catch (err) { toast(err.message); }
+      return renderSub();
+    }
+    const c = e.target.closest('[data-card]')?.dataset.card;
+    if (!c || !c.startsWith('__g:')) return;
+    const id = c.slice(4);
+    if (sub.merging) { if (sub.pick.has(id)) sub.pick.delete(id); else sub.pick.add(id); return renderSub(); }
+    openGroup(id, L.title);
+  };
+}
+/** Boutons d'un groupe ouvert. */
+function groupChips(sub) {
+  const g = groupById(sub.gid);
+  if (!g || !isAdmin()) return '';
+  let h = '<button class="chip" data-act="galbum">Enregistrer comme album</button>';
+  if (isTimeKind(g.kind)) {
+    h += '<button class="chip" data-act="grename">Renommer</button>';
+    if (g.renamed) h += '<button class="chip" data-act="gautoname">Nom automatique</button>';
+    if (g.merged) h += '<button class="chip" data-act="gunmerge">Défaire la fusion</button>';
+    h += `<button class="chip" data-act="ghide">${g.hidden ? 'Ne plus masquer' : 'Masquer ce groupe'}</button>`;
+  }
+  return h;
+}
+async function groupAction(act, sub) {
+  const g = groupById(sub.gid);
+  if (!g) return;
+  if (act === 'galbum') return saveGroupAsAlbum(g);
+  if (act === 'grename') return renameGroup(sub);
+  if (act === 'gautoname') { sub.gid = await editGroup(g, (r) => { delete r.name; }); sub.title = (groupById(sub.gid) || g).title; return renderSub(); }
+  if (act === 'gunmerge') {
+    await mutateLib((l) => { l.groups = (l.groups || []).filter((r) => r.id !== g.id); });
+    groupsCache = null;
+    toast('Fusion défaite');
+    return history.back();
+  }
+  if (act === 'ghide') {
+    const on = !g.hidden;
+    sub.gid = await editGroup(g, (r) => { if (on) r.hide = true; else delete r.hide; });
+    toast(on ? 'Groupe masqué (toujours visible dans « Masqués » de la liste)' : 'Groupe de nouveau affiché');
+    if (on) return history.back();
+    return renderSub();
+  }
+}
+async function removeFromGroup(bs) {
+  const sub = S.stack[S.stack.length - 1];
+  const g = sub && groupById(sub.gid);
+  if (!g) return;
+  sub.gid = await editGroup(g, (r) => { r.out = [...new Set([...(r.out || []), ...withLive(bs)])]; });
+  toast(`${plural(bs.length, 'élément retiré', 'éléments retirés')} du groupe (toujours dans ta photothèque)`);
+  refreshAll();
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1053,6 +1247,8 @@ function searchText(it) {
   if (it.snap) parts.push('snapchat snap');
   if (it.pano) parts.push('panorama');
   for (const a of S.lib.albums) if (a.items.includes(it.b)) parts.push(a.name);
+  const gt = groupsAll().titlesOf.get(it.b);
+  if (gt) parts.push(...gt);
   const cs = S.comments[it.b];
   if (cs) { for (const c of cs) parts.push(c.t, c.r, c.by); if (hasComments(it.b)) parts.push('commentaire commentaires'); }
   if (AI.A.loaded) {
@@ -1891,17 +2087,20 @@ async function moreActions(items) {
   const sub = S.stack[S.stack.length - 1];
   const inHidden = !!(sub && sub.hiddenView);
   const person = sub && sub.person;
+  const grp = sub && sub.group && groupById(sub.gid);
   const photos = items.filter((it) => !it.video && thumbUrl(it));
   const choice = await new Promise((resolve) => dialog(`<h2>${plural(items.length, 'élément')}</h2><div class="sheet">
     <button value="fix">📅 Corriger la date ou le lieu…</button>
     <button value="hide">${inHidden ? '👁 Ne plus masquer' : '🙈 Masquer (album « Masqués », protégé par Face ID)'}</button>
     ${photos.length >= 2 ? '<button value="film">🎬 Film souvenir avec ces photos</button>' : ''}
+    ${grp && isTimeKind(grp.kind) ? `<button value="ungroup">➖ Retirer de « ${esc(grp.title)} »</button>` : ''}
     ${person ? `<button value="notperson">🙅 Ce n’est pas ${esc(person.name || 'cette personne')}</button>` : ''}
     </div><div class="row"><button class="btn" value="no">Annuler</button></div>`, resolve));
   try {
     if (choice === 'fix') await fixItems(items);
     if (choice === 'hide') await hideItems(items.map((it) => it.b), !inHidden);
     if (choice === 'film') { openFilm(photos, sub ? sub.title : 'Souvenirs'); }
+    if (choice === 'ungroup') await removeFromGroup(items.map((it) => it.b));
     if (choice === 'notperson') { await AI.removeFromPerson(person.id, items.map((it) => it.b)); refreshAll(); }
     if (choice && choice !== 'no' && choice !== 'film') endSelect();
   } catch (err) { toast(err.message); }
@@ -2345,6 +2544,15 @@ function openDeepLink() {
     renderTab();
     const m = memories().find((x) => x.id === 'onthisday');
     if (souvenir && m) pushSub({ title: m.title, back: 'Pour toi', grid: true, sub: () => m.sub, items: () => m.list });
+    return;
+  }
+  const gl = [['voyages', 'trip'], ['groupes', 'trip'], ['evenements', 'event'], ['lieux', 'place'], ['saisons', 'season']].find(([k]) => q.has(k));
+  if (gl) {
+    q.delete(gl[0]);
+    history.replaceState(history.state, '', location.pathname + (q.toString() ? `?${q}` : '') + location.hash);
+    S.tab = 'albums';
+    renderTab();
+    openGroupList(gl[1]);
     return;
   }
   const b = q.get('photo');

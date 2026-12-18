@@ -178,5 +178,30 @@
   "B",
   "B",
   "o"
+ ],
+ "voyage": [
+  "trip",
+  "trips",
+  "voyages"
+ ],
+ "évènement": [
+  "event",
+  "events",
+  "évènements"
+ ],
+ "saison": [
+  "season",
+  "seasons",
+  "saisons"
+ ],
+ "groupe fusionné": [
+  "group merged",
+  "groups merged",
+  "groupes fusionnés"
+ ],
+ "élément retiré": [
+  "item removed",
+  "items removed",
+  "éléments retirés"
  ]
 }

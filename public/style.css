@@ -772,3 +772,13 @@ details.up-box[open] summary { margin-bottom: 8px; }
 .ck { display: grid; grid-template-columns: 26px 1fr; gap: 8px; align-items: start; padding: 10px 12px; border-radius: 14px; background: var(--card, rgba(127,127,127,.08)); }
 .ck-i { font-size: 18px; line-height: 1.3; }
 .ck .btn { margin-top: 6px; }
+
+/* ---- Classement automatique : voyages, évènements, lieux, saisons ---- */
+.cards.groups { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
+.cards.groups .card { aspect-ratio: 4 / 3; }
+.card.picked { outline: 3px solid var(--accent); outline-offset: -3px; }
+.card.picked::after { content: "✓"; position: absolute; left: 12px; top: 10px; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-weight: 800; }
+.chip[disabled] { opacity: .5; }
+.ghead { padding: 10px 16px 0; }
+.ghead h2 { margin: 0; font-size: 28px; font-weight: 800; letter-spacing: -.015em; line-height: 1.15; }
+.ghead p { margin: 4px 0 0; color: var(--muted); font-size: 15px; }

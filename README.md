@@ -12,7 +12,7 @@ Mon site personnel pour garder mes photos et vidéos **en qualité originale** (
 
 - **Photothèque** : vues Années / Mois / Tout, regroupement par jour, défilement rapide, zoom de la grille (pincer, Ctrl + molette, touches + / −).
 - **Visionneuse** : glisser pour passer d'une photo à l'autre, pincer ou toucher deux fois pour zoomer (l'original est chargé quand on zoome), glisser vers le bas pour fermer, vers le haut pour les infos (date, lieu, carte, appareil, ISO, ouverture…), diaporama, vidéos.
-- **Pour toi** : « Ce jour-là », voyages, rétrospectives par année, ajouts récents.
+- **Pour toi** : « Ce jour-là », voyages (classement automatique), rétrospectives par année, ajouts récents.
 - **Albums** : Favoris, albums personnels, carte des lieux, albums automatiques (vidéos, selfies, captures d'écran, panoramas, RAW, Snapchat).
 - **Recherche** : lieux, mois, saisons, années, appareils, types, albums.
 - **Commentaires** sur chaque photo (bouton bulle dans la visionneuse, ou touche `c`) : visibles sur tous les appareils, recherchables, album automatique « Avec commentaires ». Avec le lien consultation (`VIEW_KEY`), on peut commenter en donnant son prénom ; seul le propriétaire peut supprimer un commentaire.
@@ -70,6 +70,17 @@ Tout tourne **dans le navigateur** : aucune photo n'est envoyée à un service d
 - **Fin d'abonnement** : lecture seule 30 jours, rappels à J-7 et J-1 (notification + bandeau), puis effacement de `u/<uid>/` par la tâche du matin (`lib/retention.js`).
 - **Amis sur Backblaze** : jauge des 10 Go gratuits, alerte à 8 Go, envois bloqués au-delà de 10 Go sauf si l'ami autorise le dépassement.
 - **English version** : ⋯ → English version (sinon la langue du navigateur). Traductions dans `scripts/i18n/en.json`, puis `python3 scripts/i18n/build.py` régénère `public/i18n.js`. Les pages légales restent en français.
+
+## Classement automatique : voyages, évènements, lieux, saisons (décembre 2026)
+
+Onglet **Albums** → *Voyages*, *Évènements et sorties*, villes sous la carte, *Saisons*. Tout est calculé sur l'appareil (`public/groups.js`, testé par `node --test test/groups.test.mjs`) à partir des dates, des positions GPS (EXIF), des noms de lieux déjà en cache et, si elle a été faite, de l'analyse sur l'appareil (mots-clés, prénoms). Les originaux ne sont jamais touchés.
+
+- **Domicile** : l'endroit (à 25 km près) où il y a des photos le plus grand nombre de jours, année par année (un déménagement est suivi).
+- **Voyage** : au moins 2 jours de photos à plus de 60 km de chez soi (3 jours sans photo tolérés, un jour à la maison coupe). Les photos sans position prises pendant le voyage en font partie. Nom : ville, « Rome et Florence », pays, ou « Espagne et Portugal » ; dates et nombre de jours en sous-titre, avec les prénoms reconnus (« avec Sarah »).
+- **Sortie** : une journée loin de chez soi. **Évènement** : au moins 15 photos en une séance (coupure de plus de 3 h) près de chez soi, nommé « Anniversaire », « Mariage », « Concert »… d'après l'analyse, ou Noël / Nouvel An / Aïd selon la date, sinon « Soirée » / « Journée » à <ville>. Les captures d'écran sont ignorées.
+- **Lieux** : villes d'au moins 15 photos. **Saisons** : « Été 2025 », « Hiver 2024 – 2025 ».
+- Retouches (propriétaire) : renommer, revenir au nom automatique, fusionner plusieurs groupes (bouton *Fusionner…* de la liste), défaire une fusion, masquer un groupe, retirer des photos (sélection → ⋯), enregistrer comme album normal. Elles sont gardées dans `state/library.json` → `groups` (`{ id, from, to, name?, merge?, hide?, out? }`, `from`/`to` = période du groupe : une retouche suit son groupe même s'il grandit).
+- Liens directs : `/?voyages`, `/?evenements`, `/?lieux`, `/?saisons` (utilisables depuis l'appli mobile). Les noms des groupes sont cherchables dans *Recherche*. « Pour toi » montre les mêmes voyages.
 
 ## Copie de secours chez un autre hébergeur
 
